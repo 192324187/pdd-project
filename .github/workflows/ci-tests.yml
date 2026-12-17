@@ -51,6 +51,11 @@ jobs:
           cache: pip
           cache-dependency-path: ai-smart-vision-backend/requirements.txt
 
+      - name: Install OS libraries required by OpenCV on Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libglib2.0-0
+
       - name: Install CPU PyTorch & backend dependencies
         run: |
           python -m pip install --upgrade pip
@@ -58,7 +63,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run FastAPI backend unit & integration tests (pytest)
-        run: pytest -q
+        run: python -m pytest -q
 
       - name: Run Load & API concurrency smoke suite
         working-directory: .
@@ -101,17 +106,21 @@ jobs:
       - name: Run headless Selenium & Mobile viewport smoke check
         run: |
           pip install selenium
-          npx --prefix ai-smart-vision-frontend vite preview --host 127.0.0.1 --port 4173 &
+          (cd ai-smart-vision-frontend && npx --no-install vite preview --host 127.0.0.1 --port 4173) &
           PREVIEW_PID=$!
           trap "kill $PREVIEW_PID 2>/dev/null || true" EXIT
-          for i in $(seq 1 15); do
-            curl -sf http://127.0.0.1:4173/ >/dev/null && break
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:4173/ >/dev/null; then
+              echo "Vite preview server ready"
+              break
+            fi
             sleep 1
           done
           python - <<'EOF'
           from selenium import webdriver
           from selenium.webdriver.chrome.options import Options
           from selenium.webdriver.common.by import By
+          from selenium.webdriver.support.ui import WebDriverWait
 
           for name, width, height in [("Desktop_Selenium", 1280, 800), ("Mobile_Appium_Viewport", 390, 844)]:
               opts = Options()
@@ -120,11 +129,10 @@ jobs:
               opts.add_argument("--disable-dev-shm-usage")
               opts.add_argument(f"--window-size={width},{height}")
               driver = webdriver.Chrome(options=opts)
-              driver.implicitly_wait(5)
               try:
                   for route in ["/", "/login", "/register"]:
                       driver.get(f"http://127.0.0.1:4173{route}")
-                      assert driver.find_element(By.ID, "root").text.strip() != "", f"Blank page on {route}"
+                      WebDriverWait(driver, 10).until(lambda d: d.find_element(By.ID, "root").text.strip() != "")
                   overflow = driver.execute_script("return document.documentElement.scrollWidth > window.innerWidth;")
                   assert not overflow, f"Horizontal overflow detected in {name}"
                   print(f"[OK] {name} ({width}x{height}) routes verified with zero overflow")
