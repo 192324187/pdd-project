@@ -36,6 +36,7 @@ if str(ROOT / "tests") not in sys.path:
 import qa_excel_updater  # noqa: E402
 
 _CASE_STATUSES: dict[str, str] = {}
+_FAILURES: dict[str, str] = {}
 _CASE_LOCK = threading.Lock()
 
 
@@ -47,6 +48,9 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     outcome = yield
     report = outcome.get_result()
+    if report.failed:
+        with _CASE_LOCK:
+            _FAILURES[item.nodeid] = str(report.longrepr)[-700:]
     if report.when != "call":
         return
     marker = item.get_closest_marker("case_ids")
@@ -65,6 +69,10 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for node, msg in _FAILURES.items():
+            clean_msg = " | ".join(line.strip() for line in msg.splitlines() if line.strip())[:500]
+            print(f"::error title={node}::{clean_msg}")
     if not _CASE_STATUSES:
         return
     out_json = ROOT / "tests" / "qa_execution_results.json"
@@ -73,6 +81,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "executed_count": len(_CASE_STATUSES),
         "passed_count": sum(1 for v in _CASE_STATUSES.values() if v == "Passed"),
         "failed_count": sum(1 for v in _CASE_STATUSES.values() if v == "Failed"),
+        "failures": _FAILURES,
         "case_statuses": dict(sorted(_CASE_STATUSES.items())),
     }
     out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
