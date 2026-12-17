@@ -81,7 +81,14 @@ jobs:
           pip install -r requirements-qa.txt
 
       - name: Run real Load, Selenium, Appium-Mobile & UI/UX suites (23 tests)
-        run: python -m pytest tests -v --tb=short
+        run: |
+          if ! python -m pytest tests -v --tb=short > qa_run.log 2>&1; then
+            cat qa_run.log
+            SUMMARY=$(grep -E "(FAILED|ERROR|^E   |RuntimeError:|AssertionError:|TimeoutException)" qa_run.log | tail -n 12 | tr '\n' '|' | cut -c1-800)
+            echo "::error title=QA Suite Failure::${SUMMARY:-Unknown pytest failure}"
+            exit 1
+          fi
+          cat qa_run.log
 
       - name: Verify all 5 Excel test-case workbooks
         run: python .github/scripts/verify_test_case_excels.py
