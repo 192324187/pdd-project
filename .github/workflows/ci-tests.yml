@@ -55,6 +55,8 @@ jobs:
 
       - name: Install, lint, and build frontend
         working-directory: ai-smart-vision-frontend
+        env:
+          VITE_API_URL: http://127.0.0.1:8000
         run: |
           npm ci
           npm run lint
@@ -85,6 +87,7 @@ jobs:
         run: python .github/scripts/verify_test_case_excels.py
 
       - name: Upload verified test-case workbooks and execution report
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: ai-smart-vision-test-case-workbooks

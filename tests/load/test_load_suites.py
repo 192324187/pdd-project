@@ -183,7 +183,8 @@ def test_multilingual_voice_and_navigation_spatial_throughput():
 
 
 @pytest.mark.case_ids("LOAD-281", "LOAD-282", "LOAD-283", "LOAD-284", "LOAD-285")
-def test_history_invalid_limit_and_dedup_load(backend_url: str):
+def test_history_invalid_limit_and_dedup_load(backend_url: str, monkeypatch):
+    monkeypatch.setattr(history_service, "get_firestore", lambda: None)
     headers = {"Authorization": "Bearer qa-valid-token"}
     with httpx.Client(base_url=backend_url, timeout=10.0) as hc:
         codes = [hc.get(f"/api/history?limit={bad}", headers=headers).status_code for bad in (0, -1, 201, 1000)]
