@@ -4,3 +4,4 @@ httpx>=0.28
 selenium>=4.27
 locust>=2.32
 Appium-Python-Client>=4.2
+openpyxl>=3.1

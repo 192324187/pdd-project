@@ -32,11 +32,13 @@ def validate_workbook(xlsx_path: Path, expected_sheets: dict[str, int]) -> None:
             if member.endswith((".xml", ".rels")):
                 ET.fromstring(zf.read(member))
 
-        ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-        strings = [
-            "".join(t.text or "" for t in si.findall(".//m:t", NS))
-            for si in ss_root.findall("m:si", NS)
-        ]
+        strings: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            strings = [
+                "".join(t.text or "" for t in si.findall(".//m:t", NS))
+                for si in ss_root.findall("m:si", NS)
+            ]
 
         wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
         sheet_names = [s.attrib["name"] for s in wb_root.findall(".//m:sheet", NS)]
@@ -51,10 +53,14 @@ def validate_workbook(xlsx_path: Path, expected_sheets: dict[str, int]) -> None:
             for row_el in sh_root.findall(".//m:sheetData/m:row", NS):
                 row_vals = []
                 for cell in row_el.findall("m:c", NS):
+                    ctype = cell.attrib.get("t")
+                    if ctype == "inlineStr":
+                        row_vals.append("".join(t.text or "" for t in cell.findall(".//m:t", NS)))
+                        continue
                     v = cell.find("m:v", NS)
                     if v is None or v.text is None:
                         row_vals.append("")
-                    elif cell.attrib.get("t") == "s":
+                    elif ctype == "s":
                         row_vals.append(strings[int(v.text)])
                     else:
                         row_vals.append(v.text)
