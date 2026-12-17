@@ -8,6 +8,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Iterator
@@ -120,7 +121,7 @@ def backend_url() -> Iterator[str]:
         yield base
         return
 
-    server_log = ROOT / "tests" / "qa_server.err.log"
+    server_log = Path(tempfile.gettempdir()) / "smart_vision_qa_server.err.log"
     err_fp = open(server_log, "w", encoding="utf-8")
     proc = subprocess.Popen(
         [sys.executable, str(ROOT / "tests" / "qa_server.py")],
@@ -146,7 +147,10 @@ def backend_url() -> Iterator[str]:
         except subprocess.TimeoutExpired:
             proc.kill()
         err_fp.close()
-        server_log.unlink(missing_ok=True)
+        try:
+            server_log.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 @pytest.fixture(scope="session")

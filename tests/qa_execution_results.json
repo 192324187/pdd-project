@@ -3,6 +3,7 @@
   "executed_count": 232,
   "passed_count": 232,
   "failed_count": 0,
+  "failures": {},
   "case_statuses": {
     "APP-001": "Passed",
     "APP-002": "Passed",
