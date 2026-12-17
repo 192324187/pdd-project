@@ -72,7 +72,10 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if os.environ.get("GITHUB_ACTIONS") == "true":
         for node, msg in _FAILURES.items():
             clean_msg = " | ".join(line.strip() for line in msg.splitlines() if line.strip())[:500]
-            print(f"::error title={node}::{clean_msg}")
+            sys.__stdout__.write(f"::error title={node}::{clean_msg}\n")
+        if exitstatus != 0 and not _FAILURES:
+            sys.__stdout__.write(f"::error title=pytest_exit::pytest exited with status {exitstatus} before test call\n")
+        sys.__stdout__.flush()
     if not _CASE_STATUSES:
         return
     out_json = ROOT / "tests" / "qa_execution_results.json"
@@ -117,14 +120,24 @@ def backend_url() -> Iterator[str]:
         yield base
         return
 
+    server_log = ROOT / "tests" / "qa_server.err.log"
+    err_fp = open(server_log, "w", encoding="utf-8")
     proc = subprocess.Popen(
         [sys.executable, str(ROOT / "tests" / "qa_server.py")],
         cwd=BACKEND_DIR,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=err_fp,
     )
     try:
-        _wait_http(f"{base}/api/health", timeout=20.0)
+        try:
+            _wait_http(f"{base}/api/health", timeout=20.0)
+        except Exception as exc:
+            err_fp.flush()
+            tail = server_log.read_text(encoding="utf-8", errors="replace")[-400:] if server_log.exists() else ""
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                sys.__stdout__.write(f"::error title=qa_server_startup::{exc} | {tail!r}\n")
+                sys.__stdout__.flush()
+            raise
         yield base
     finally:
         proc.terminate()
@@ -132,6 +145,8 @@ def backend_url() -> Iterator[str]:
             proc.wait(timeout=5.0)
         except subprocess.TimeoutExpired:
             proc.kill()
+        err_fp.close()
+        server_log.unlink(missing_ok=True)
 
 
 @pytest.fixture(scope="session")
