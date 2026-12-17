@@ -42,6 +42,8 @@ def test_firebase_error_message_is_friendly(monkeypatch):
         async def post(self, *_args, **_kwargs):
             return FakeResponse()
 
+    from types import SimpleNamespace
+    monkeypatch.setattr(auth_api, "get_settings", lambda: SimpleNamespace(firebase_api_key="test-api-key"))
     monkeypatch.setattr(auth_api.httpx, "AsyncClient", lambda timeout=15.0: FakeClient())
     import asyncio
     try:
