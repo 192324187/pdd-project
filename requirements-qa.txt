@@ -1,0 +1,6 @@
+pytest>=8.3
+pytest-asyncio>=0.24
+httpx>=0.28
+selenium>=4.27
+locust>=2.32
+Appium-Python-Client>=4.2
