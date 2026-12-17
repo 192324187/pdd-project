@@ -1,0 +1,133 @@
+name: AI Smart Vision Test Suites & Excel Artifacts
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test-case-workbooks:
+    name: Verify & Publish 5 Test-Case Excel Files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate all 5 Excel test-case workbooks (1,200 total cases)
+        run: python .github/scripts/verify_test_case_excels.py
+
+      - name: Upload all 5 test-case Excel files as artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-smart-vision-test-case-workbooks
+          path: |
+            AI_Smart_Vision_Test_Cases.xlsx
+            AI_Smart_Vision_Appium_Test_Cases.xlsx
+            AI_Smart_Vision_Load_Test_Cases.xlsx
+            AI_Smart_Vision_Selenium_Test_Cases.xlsx
+            AI_Smart_Vision_UI_UX_Test_Cases.xlsx
+
+  backend-and-load-suite:
+    name: Backend Pytest & Load Concurrency Checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-smart-vision-backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: ai-smart-vision-backend/requirements.txt
+
+      - name: Install CPU PyTorch & backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          pip install -r requirements.txt
+
+      - name: Run FastAPI backend unit & integration tests (pytest)
+        run: pytest -q
+
+      - name: Run Load & API concurrency smoke suite
+        working-directory: .
+        run: python .github/scripts/ci_smoke_checks.py --load
+
+  frontend-selenium-ux-suite:
+    name: Frontend Build, UI/UX Audit & Selenium Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: ai-smart-vision-frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: ai-smart-vision-frontend
+        run: npm ci
+
+      - name: Run frontend lint (oxlint)
+        working-directory: ai-smart-vision-frontend
+        run: npm run lint
+
+      - name: Run TypeScript & Vite production build
+        working-directory: ai-smart-vision-frontend
+        run: npm run build
+
+      - name: Verify UI/UX & Accessibility tokens
+        run: python .github/scripts/ci_smoke_checks.py --uiux
+
+      - name: Set up Python 3.11 for headless Selenium check
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run headless Selenium & Mobile viewport smoke check
+        run: |
+          pip install selenium
+          npx --prefix ai-smart-vision-frontend vite preview --host 127.0.0.1 --port 4173 &
+          PREVIEW_PID=$!
+          trap "kill $PREVIEW_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 15); do
+            curl -sf http://127.0.0.1:4173/ >/dev/null && break
+            sleep 1
+          done
+          python - <<'EOF'
+          from selenium import webdriver
+          from selenium.webdriver.chrome.options import Options
+          from selenium.webdriver.common.by import By
+
+          for name, width, height in [("Desktop_Selenium", 1280, 800), ("Mobile_Appium_Viewport", 390, 844)]:
+              opts = Options()
+              opts.add_argument("--headless=new")
+              opts.add_argument("--no-sandbox")
+              opts.add_argument("--disable-dev-shm-usage")
+              opts.add_argument(f"--window-size={width},{height}")
+              driver = webdriver.Chrome(options=opts)
+              driver.implicitly_wait(5)
+              try:
+                  for route in ["/", "/login", "/register"]:
+                      driver.get(f"http://127.0.0.1:4173{route}")
+                      assert driver.find_element(By.ID, "root").text.strip() != "", f"Blank page on {route}"
+                  overflow = driver.execute_script("return document.documentElement.scrollWidth > window.innerWidth;")
+                  assert not overflow, f"Horizontal overflow detected in {name}"
+                  print(f"[OK] {name} ({width}x{height}) routes verified with zero overflow")
+              finally:
+                  driver.quit()
+          EOF
