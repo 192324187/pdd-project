@@ -80,7 +80,7 @@ jobs:
           pip install -r ai-smart-vision-backend/requirements.txt
           pip install -r requirements-qa.txt
 
-      - name: Run real Load, Selenium, Appium-Mobile & UI/UX suites (23 tests)
+      - name: Run real Load, Selenium, Appium-Mobile & UI/UX suites (33 tests, 1,200 cases)
         run: |
           if ! python -m pytest tests -v --tb=short > qa_run.log 2>&1; then
             cat qa_run.log

@@ -235,6 +235,30 @@ def desktop_driver(frontend_url: str) -> Iterator[webdriver.Chrome]:
         driver.quit()
 
 
+@pytest.fixture(scope="session")
+def mobile_driver(frontend_url: str) -> Iterator[webdriver.Chrome]:
+    driver = build_chrome_driver(390, 844, mobile=True)
+    try:
+        yield driver
+    finally:
+        driver.quit()
+
+
+def install_speech_spy(driver: webdriver.Chrome) -> None:
+    driver.execute_script(
+        """
+        window.__qaSpoken = [];
+        if (window.speechSynthesis) {
+            window.speechSynthesis.cancel = function(){ window.__qaSpeechCancelled = true; };
+            window.speechSynthesis.pause = function(){ window.__qaSpeechPaused = true; };
+            window.speechSynthesis.resume = function(){ window.__qaSpeechResumed = true; };
+            window.speechSynthesis.getVoices = function(){ return []; };
+            window.speechSynthesis.speak = function(u){ window.__qaSpoken.push({text: u.text, lang: u.lang, volume: u.volume, rate: u.rate}); };
+        }
+        """
+    )
+
+
 def set_authenticated_session(driver: webdriver.Chrome, frontend_url: str, onboarded: bool = True) -> None:
     driver.get(f"{frontend_url}/")
     WebDriverWait(driver, 10).until(lambda d: d.find_element(By.ID, "root").text.strip() != "")
