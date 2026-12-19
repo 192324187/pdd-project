@@ -1,4 +1,65 @@
-const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '')
+const DEFAULT_API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '')
+const FALLBACK_API_URL = (import.meta.env.VITE_FALLBACK_API_URL || '').trim().replace(/\/$/, '')
+const API_URL_STORAGE_KEY = 'smartVisionApiUrl'
+let activeWorkingApiUrl = ''
+
+export function isNativeAndroidApp(): boolean {
+  const capWindow = window as Window & { Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string } }
+  return Boolean(capWindow.Capacitor?.isNativePlatform?.() || capWindow.Capacitor?.getPlatform?.() === 'android')
+}
+
+export function getCustomApiUrl(): string {
+  return (localStorage.getItem(API_URL_STORAGE_KEY) || '').trim().replace(/\/$/, '')
+}
+
+export function setCustomApiUrl(url: string) {
+  const cleaned = url.trim().replace(/\/$/, '')
+  activeWorkingApiUrl = ''
+  if (cleaned) localStorage.setItem(API_URL_STORAGE_KEY, cleaned)
+  else localStorage.removeItem(API_URL_STORAGE_KEY)
+}
+
+export function getApiUrl(): string {
+  const custom = getCustomApiUrl()
+  if (custom) return custom
+  if (activeWorkingApiUrl) return activeWorkingApiUrl
+  if (typeof window !== 'undefined' && !isNativeAndroidApp()) {
+    const host = window.location.hostname
+    const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === ''
+    if (!isLocalHost && /^[\d.a-z-]+$/i.test(host)) {
+      return `${window.location.protocol === 'https:' ? 'https:' : 'http:'}//${host}:8000`
+    }
+  }
+  return DEFAULT_API_URL
+}
+
+function getCandidateApiUrls(): string[] {
+  const primary = getApiUrl()
+  const list = [primary]
+  if (isNativeAndroidApp() && !getCustomApiUrl()) {
+    if (FALLBACK_API_URL) list.push(FALLBACK_API_URL)
+    list.push('http://127.0.0.1:8000', 'http://localhost:8000')
+  } else if (FALLBACK_API_URL && !getCustomApiUrl()) {
+    list.push(FALLBACK_API_URL)
+  }
+  return Array.from(new Set(list.filter(Boolean)))
+}
+
+async function fetchWithFallback(path: string, init: RequestInit): Promise<{ response: Response; baseUrl: string }> {
+  const candidates = getCandidateApiUrls()
+  let lastError: unknown = null
+  for (const baseUrl of candidates) {
+    try {
+      const response = await fetch(`${baseUrl}${path}`, init)
+      if (!getCustomApiUrl()) activeWorkingApiUrl = baseUrl
+      return { response, baseUrl }
+    } catch (err) {
+      lastError = err
+    }
+  }
+  const reason = lastError instanceof Error ? lastError.message : 'Network request failed'
+  throw new Error(`Unable to reach backend (${candidates.join(' or ')}): ${reason}`)
+}
 
 export type ApiResponse<T = unknown> = {
   success: boolean
@@ -65,7 +126,7 @@ async function tryRefreshToken(): Promise<string | null> {
   const refresh = getRefreshToken()
   if (!refresh) return null
   if (!refreshPromise) {
-    refreshPromise = fetch(`${API_URL}/api/auth/refresh`, {
+    refreshPromise = fetch(`${getApiUrl()}/api/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: refresh }),
@@ -93,7 +154,7 @@ export async function apiRequest<T = unknown>(path: string, options: RequestInit
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
-  const response = await fetch(`${API_URL}${path}`, { ...options, headers })
+  const { response, baseUrl } = await fetchWithFallback(path, { ...options, headers })
   const isAuthEndpoint = path.startsWith('/api/auth/login') || path.startsWith('/api/auth/register') || path.startsWith('/api/auth/refresh') || path.startsWith('/api/auth/password-reset')
   if (response.status === 401 && token && !isAuthEndpoint) {
     const newToken = await tryRefreshToken()
@@ -103,7 +164,7 @@ export async function apiRequest<T = unknown>(path: string, options: RequestInit
       if (options.body && !(options.body instanceof FormData) && !retryHeaders.has('Content-Type')) {
         retryHeaders.set('Content-Type', 'application/json')
       }
-      const retried = await fetch(`${API_URL}${path}`, { ...options, headers: retryHeaders })
+      const retried = await fetch(`${baseUrl}${path}`, { ...options, headers: retryHeaders })
       return parseResponse(retried)
     }
     clearSession()

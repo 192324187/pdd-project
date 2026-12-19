@@ -13,5 +13,6 @@ dist-ssr/
 serviceAccountKey.json
 .local_data/
 *.pt
+*.apk
 *.log
 .DS_Store

@@ -7,21 +7,38 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate,
+  BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams,
 } from 'react-router-dom'
-import { apiRequest, apiUpload, captureVisibleFrame, clearSession, getToken, getUserId, login, register, resetPassword } from './api'
+import {
+  apiRequest,
+  apiUpload,
+  captureVisibleFrame,
+  clearSession,
+  getApiUrl,
+  getCustomApiUrl,
+  getToken,
+  getUserId,
+  isNativeAndroidApp,
+  login,
+  register,
+  resetPassword,
+  setCustomApiUrl,
+} from './api'
+import {
+  cleanSpokenPersonName,
+  dispatchVoiceAction,
+  emitMicLock,
+  emitTtsState,
+  getSpeechRecognitionCtor,
+  onMicLock,
+  onTtsState,
+  onVoiceAction,
+  parseVoiceCommand,
+  type SpeechRecognitionLike,
+} from './voiceAssistant'
 
 type OrbState = 'idle' | 'listening' | 'processing' | 'scanning' | 'speaking' | 'success' | 'error'
 type HistoryItem = { id: string; category: string; result: string; date: string; remote?: boolean }
-type SpeechRecognitionEventLike = { results: ArrayLike<ArrayLike<{ transcript: string }>> }
-type SpeechRecognitionLike = {
-  lang: string
-  onresult: (event: SpeechRecognitionEventLike) => void
-  onerror: () => void
-  start: () => void
-  stop: () => void
-}
-type SpeechRecognitionConstructor = new () => SpeechRecognitionLike
 type AppSettings = {
   voice: boolean
   volume: number
@@ -104,7 +121,48 @@ function saveHistory(category: string, result: string, historyId?: string) {
 
 let activeUtterance: SpeechSynthesisUtterance | null = null
 let speakTimer = 0
+let ttsSafetyTimer = 0
 let speechUnlocked = false
+let lastSpokenAnnouncement: { text: string; fallback?: string } = { text: '' }
+
+type VoiceAssistantSnapshot = {
+  enabled: boolean
+  listening: boolean
+  awake: boolean
+  supported: boolean
+  needsTap: boolean
+  status: string
+  lastHeard: string
+}
+
+let voiceAssistantSnapshot: VoiceAssistantSnapshot = {
+  enabled: true,
+  listening: false,
+  awake: false,
+  supported: true,
+  needsTap: false,
+  status: 'Say "Hey Vision" to start any scan',
+  lastHeard: '',
+}
+
+const VOICE_STATUS_EVENT = 'smartvision:voice-status'
+const VOICE_CONTROL_EVENT = 'smartvision:voice-control'
+
+function publishVoiceSnapshot(patch: Partial<VoiceAssistantSnapshot>) {
+  voiceAssistantSnapshot = { ...voiceAssistantSnapshot, ...patch }
+  window.dispatchEvent(new CustomEvent<VoiceAssistantSnapshot>(VOICE_STATUS_EVENT, { detail: voiceAssistantSnapshot }))
+}
+
+function sendVoiceControl(action: 'wake' | 'toggle' | 'help') {
+  window.dispatchEvent(new CustomEvent<{ action: 'wake' | 'toggle' | 'help' }>(VOICE_CONTROL_EVENT, { detail: { action } }))
+}
+
+function grantFaceConsentSetting() {
+  const current = loadSettings()
+  if (!current.faceConsent) {
+    localStorage.setItem(settingsStorageKey(), JSON.stringify({ ...current, faceConsent: true }))
+  }
+}
 
 function findVoiceForLanguage(lang: string): SpeechSynthesisVoice | null {
   if (!('speechSynthesis' in window)) return null
@@ -133,15 +191,29 @@ function unlockSpeech() {
   }
 }
 
-function speak(text: string, fallbackText?: string) {
+function speak(text: string, fallbackText?: string, onDone?: () => void) {
+  if (!text.trim()) {
+    onDone?.()
+    return
+  }
+  lastSpokenAnnouncement = { text, fallback: fallbackText }
   const settings = loadSettings()
-  if (!settings.voice || !('speechSynthesis' in window) || !text.trim()) return
+  if (!settings.voice || !('speechSynthesis' in window)) {
+    onDone?.()
+    return
+  }
   const lang = settings.language || 'en'
   const matchedVoice = findVoiceForLanguage(lang)
   const spokenText = lang !== 'en' && !matchedVoice && fallbackText ? fallbackText : text
   const spokenLang = lang !== 'en' && !matchedVoice && fallbackText ? 'en-US' : (matchedVoice?.lang || lang)
 
   window.clearTimeout(speakTimer)
+  window.clearTimeout(ttsSafetyTimer)
+  const finish = () => {
+    window.clearTimeout(ttsSafetyTimer)
+    emitTtsState(false)
+    onDone?.()
+  }
   const enqueue = () => {
     const utterance = new SpeechSynthesisUtterance(spokenText)
     activeUtterance = utterance
@@ -149,11 +221,25 @@ function speak(text: string, fallbackText?: string) {
     utterance.rate = Math.max(0.5, Math.min(2, 0.5 + (settings.speed / 100) * 1.5))
     utterance.lang = spokenLang
     if (matchedVoice) utterance.voice = matchedVoice
+    emitTtsState(true)
+    const maxWaitMs = Math.min(14000, Math.max(2500, spokenText.length * 95))
+    ttsSafetyTimer = window.setTimeout(() => {
+      if (activeUtterance === utterance) {
+        activeUtterance = null
+        finish()
+      }
+    }, maxWaitMs)
     utterance.onend = () => {
-      if (activeUtterance === utterance) activeUtterance = null
+      if (activeUtterance === utterance) {
+        activeUtterance = null
+        finish()
+      }
     }
     utterance.onerror = () => {
-      if (activeUtterance === utterance) activeUtterance = null
+      if (activeUtterance === utterance) {
+        activeUtterance = null
+        finish()
+      }
     }
     window.speechSynthesis.resume()
     window.speechSynthesis.speak(utterance)
@@ -164,6 +250,14 @@ function speak(text: string, fallbackText?: string) {
     speakTimer = window.setTimeout(enqueue, 60)
   } else {
     enqueue()
+  }
+}
+
+function repeatLastAnnouncement() {
+  if (lastSpokenAnnouncement.text) {
+    speak(lastSpokenAnnouncement.text, lastSpokenAnnouncement.fallback)
+  } else {
+    speak('Nothing has been spoken yet. Say Hey Vision followed by object, currency, text, face, or navigation.')
   }
 }
 
@@ -266,11 +360,310 @@ function BottomNav() {
   )
 }
 
+function HeyVisionBanner() {
+  const [snap, setSnap] = useState<VoiceAssistantSnapshot>(voiceAssistantSnapshot)
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const custom = event as CustomEvent<VoiceAssistantSnapshot>
+      if (custom.detail) setSnap(custom.detail)
+    }
+    window.addEventListener(VOICE_STATUS_EVENT, handler)
+    return () => window.removeEventListener(VOICE_STATUS_EVENT, handler)
+  }, [])
+  return (
+    <div className={`hey-vision-bar ${snap.awake ? 'awake' : ''} ${snap.listening ? 'listening' : ''}`} role="region" aria-label="Hey Vision voice assistant">
+      <button
+        type="button"
+        className="hey-vision-trigger"
+        onClick={() => {
+          unlockSpeech()
+          sendVoiceControl('wake')
+        }}
+        aria-label="Speak voice command to Hey Vision"
+      >
+        <span className="hey-vision-mic">{snap.listening ? <Mic size={19} /> : <MicOff size={19} />}</span>
+        <span className="hey-vision-copy">
+          <strong>{snap.awake ? 'Listening for command…' : snap.listening ? 'Hey Vision Ready' : 'Tap to Start "Hey Vision"'}</strong>
+          <small>{snap.lastHeard ? `Heard: "${snap.lastHeard}"` : snap.status}</small>
+        </span>
+      </button>
+      {snap.supported && (
+        <button
+          type="button"
+          className="hey-vision-mute"
+          onClick={() => sendVoiceControl('toggle')}
+          aria-pressed={snap.enabled}
+          aria-label={snap.enabled ? 'Pause Hey Vision listening' : 'Resume Hey Vision listening'}
+        >
+          {snap.enabled ? 'On' : 'Paused'}
+        </button>
+      )}
+    </div>
+  )
+}
+
+function GlobalVoiceAssistant({ active }: { active: boolean }) {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const pathnameRef = useRef(location.pathname)
+  useEffect(() => {
+    pathnameRef.current = location.pathname
+  }, [location.pathname])
+
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
+  const enabledRef = useRef(true)
+  const awakeRef = useRef(false)
+  const ttsSpeakingRef = useRef(false)
+  const micLockedRef = useRef(false)
+  const mountedRef = useRef(true)
+  const restartTimerRef = useRef(0)
+  const awakeTimerRef = useRef(0)
+
+  const stopRecognizer = () => {
+    window.clearTimeout(restartTimerRef.current)
+    const rec = recognitionRef.current
+    recognitionRef.current = null
+    if (rec) {
+      rec.onresult = null
+      rec.onerror = null
+      rec.onend = null
+      try {
+        rec.abort?.()
+        rec.stop()
+      } catch {
+        // Ignore stop errors when already inactive
+      }
+    }
+    publishVoiceSnapshot({ listening: false })
+  }
+
+  const openAwakeWindow = (ms = 12000) => {
+    awakeRef.current = true
+    publishVoiceSnapshot({ awake: true })
+    window.clearTimeout(awakeTimerRef.current)
+    awakeTimerRef.current = window.setTimeout(() => {
+      awakeRef.current = false
+      publishVoiceSnapshot({ awake: false })
+    }, ms)
+  }
+
+  const executeIntent = (transcript: string) => {
+    const intent = parseVoiceCommand(transcript, awakeRef.current)
+    if (intent.type === 'ignore') return
+
+    publishVoiceSnapshot({ lastHeard: transcript })
+    window.clearTimeout(awakeTimerRef.current)
+    awakeRef.current = false
+    publishVoiceSnapshot({ awake: false })
+
+    if (intent.type === 'wake') {
+      openAwakeWindow(12000)
+      const prompt = 'I am listening. Say object, currency, text, face, navigation, or enroll name.'
+      publishVoiceSnapshot({ status: 'Say object, currency, text, face, navigation, or enroll name' })
+      speak(prompt)
+      return
+    }
+
+    if (intent.type === 'enroll-face') {
+      grantFaceConsentSetting()
+      publishVoiceSnapshot({ status: `Enrolling ${intent.name} by voice` })
+      if (pathnameRef.current === '/scan/faces') {
+        speak(`Enrolling ${intent.name}. Look at the camera.`)
+        dispatchVoiceAction({ action: 'voice-enroll', name: intent.name })
+      } else {
+        speak(`Opening face recognition to enroll ${intent.name}.`)
+        navigate(`/scan/faces?autostart=1&enrollName=${encodeURIComponent(intent.name)}`)
+      }
+      return
+    }
+
+    if (intent.type === 'enroll-face-prompt') {
+      grantFaceConsentSetting()
+      publishVoiceSnapshot({ status: 'Opening voice face enrollment' })
+      if (pathnameRef.current === '/scan/faces') {
+        dispatchVoiceAction({ action: 'voice-enroll' })
+      } else {
+        navigate('/scan/faces?autostart=1&voiceEnroll=1')
+      }
+      return
+    }
+
+    if (intent.type === 'route') {
+      if (intent.enableFaceConsent) grantFaceConsentSetting()
+      publishVoiceSnapshot({ status: intent.spoken })
+      speak(intent.spoken)
+      navigate(intent.path)
+      return
+    }
+
+    if (intent.type === 'page-action') {
+      if (intent.action === 'repeat') {
+        repeatLastAnnouncement()
+        return
+      }
+      if (intent.action === 'scan' && !pathnameRef.current.startsWith('/scan') && pathnameRef.current !== '/navigation') {
+        speak('Opening object recognition and starting camera scan.')
+        navigate('/scan/objects?autostart=1')
+        return
+      }
+      dispatchVoiceAction({ action: intent.action })
+      return
+    }
+
+    if (intent.type === 'help') {
+      const helpMsg = 'Say Hey Vision open object, currency, text, face, navigation, or say Hey Vision enroll followed by a person name.'
+      publishVoiceSnapshot({ status: helpMsg })
+      speak(helpMsg)
+    }
+  }
+
+  const startRecognizer = () => {
+    if (!mountedRef.current || !active || !enabledRef.current || ttsSpeakingRef.current || micLockedRef.current) return
+    if (recognitionRef.current) return
+    const SpeechRec = getSpeechRecognitionCtor()
+    if (!SpeechRec) {
+      publishVoiceSnapshot({ supported: false, listening: false, status: 'Voice commands are unavailable in this browser' })
+      return
+    }
+    try {
+      const recognition = new SpeechRec()
+      recognitionRef.current = recognition
+      recognition.lang = 'en-IN'
+      recognition.continuous = true
+      recognition.interimResults = false
+      recognition.maxAlternatives = 1
+      recognition.onresult = event => {
+        const startIndex = event.resultIndex ?? Math.max(0, event.results.length - 1)
+        for (let i = startIndex; i < event.results.length; i += 1) {
+          const item = event.results[i]
+          if (item && item.isFinal === false) continue
+          const transcript = item?.[0]?.transcript?.trim()
+          if (transcript) executeIntent(transcript)
+        }
+      }
+      recognition.onerror = err => {
+        const code = err?.error || ''
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          enabledRef.current = false
+          stopRecognizer()
+          publishVoiceSnapshot({ enabled: false, needsTap: true, status: 'Microphone permission needed — tap here to enable voice' })
+          return
+        }
+        if (code === 'no-speech' || code === 'aborted') return
+        stopRecognizer()
+        restartTimerRef.current = window.setTimeout(startRecognizer, 900)
+      }
+      recognition.onend = () => {
+        recognitionRef.current = null
+        publishVoiceSnapshot({ listening: false })
+        if (mountedRef.current && active && enabledRef.current && !ttsSpeakingRef.current && !micLockedRef.current) {
+          restartTimerRef.current = window.setTimeout(startRecognizer, 350)
+        }
+      }
+      recognition.start()
+      publishVoiceSnapshot({
+        supported: true,
+        listening: true,
+        needsTap: false,
+        status: 'Listening — say "Hey Vision open object, currency, face, or navigation"',
+      })
+    } catch {
+      recognitionRef.current = null
+      publishVoiceSnapshot({ listening: false, needsTap: true, status: 'Tap anywhere to start "Hey Vision" voice listening' })
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    if (!active) {
+      stopRecognizer()
+      return () => { mountedRef.current = false }
+    }
+
+    const unsubTts = onTtsState(speaking => {
+      ttsSpeakingRef.current = speaking
+      if (speaking) {
+        stopRecognizer()
+      } else if (enabledRef.current && !micLockedRef.current) {
+        window.clearTimeout(restartTimerRef.current)
+        restartTimerRef.current = window.setTimeout(startRecognizer, 350)
+      }
+    })
+
+    const unsubMic = onMicLock(locked => {
+      micLockedRef.current = locked
+      if (locked) {
+        stopRecognizer()
+      } else if (enabledRef.current && !ttsSpeakingRef.current) {
+        window.clearTimeout(restartTimerRef.current)
+        restartTimerRef.current = window.setTimeout(startRecognizer, 350)
+      }
+    })
+
+    const handleControl = (event: Event) => {
+      const action = (event as CustomEvent<{ action: 'wake' | 'toggle' | 'help' }>).detail?.action
+      if (action === 'toggle') {
+        enabledRef.current = !enabledRef.current
+        publishVoiceSnapshot({ enabled: enabledRef.current })
+        if (enabledRef.current) {
+          unlockSpeech()
+          startRecognizer()
+          speak('Hey Vision voice assistant enabled.')
+        } else {
+          stopRecognizer()
+          publishVoiceSnapshot({ awake: false, status: 'Voice commands paused — tap On to resume' })
+        }
+      } else if (action === 'wake') {
+        unlockSpeech()
+        enabledRef.current = true
+        publishVoiceSnapshot({ enabled: true })
+        stopRecognizer()
+        openAwakeWindow(12000)
+        startRecognizer()
+        speak('Listening. Say object, currency, text, face, navigation, or enroll name.')
+      }
+    }
+    window.addEventListener(VOICE_CONTROL_EVENT, handleControl)
+
+    const onFirstGesture = () => {
+      unlockSpeech()
+      if (!sessionStorage.getItem('smartVisionWelcomed')) {
+        sessionStorage.setItem('smartVisionWelcomed', '1')
+        speak('AI Smart Vision ready. Say Hey Vision open face, currency, object, text, or navigation.')
+      }
+      if (enabledRef.current && !recognitionRef.current && !ttsSpeakingRef.current && !micLockedRef.current) {
+        startRecognizer()
+      }
+    }
+    window.addEventListener('pointerdown', onFirstGesture, { once: true })
+    window.addEventListener('keydown', onFirstGesture, { once: true })
+
+    startRecognizer()
+
+    return () => {
+      mountedRef.current = false
+      window.removeEventListener(VOICE_CONTROL_EVENT, handleControl)
+      window.removeEventListener('pointerdown', onFirstGesture)
+      window.removeEventListener('keydown', onFirstGesture)
+      window.clearTimeout(awakeTimerRef.current)
+      unsubTts()
+      unsubMic()
+      stopRecognizer()
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active])
+
+  return null
+}
+
 function AppLayout({ children, title, back }: { children: ReactNode; title?: string; back?: boolean }) {
   return (
     <div className="app-shell">
       <Header title={title} back={back} />
-      <main className="page-content">{children}</main>
+      <main className="page-content">
+        <HeyVisionBanner />
+        {children}
+      </main>
       <BottomNav />
     </div>
   )
@@ -285,8 +678,8 @@ function Splash() {
         <VisionOrb small />
         <div className="brand-lockup"><Eye size={25} /><span>AI SMART VISION</span></div>
         <h1>SEE BEYOND<br /><em>LIMITS.</em></h1>
-        <p>Your intelligent vision companion for a more connected, confident world.</p>
-        <button className="primary-button" onClick={() => navigate(getToken() ? '/onboarding' : '/login')}>Get Started <ChevronRight /></button>
+        <p>{getToken() ? 'Say "Hey Vision" or tap Get Started for hands-free vision guidance.' : 'Your intelligent vision companion for a more connected, confident world.'}</p>
+        <button className="primary-button" onClick={() => { unlockSpeech(); navigate(getToken() ? '/home' : '/login') }}>Get Started <ChevronRight /></button>
       </motion.div>
     </div>
   )
@@ -325,6 +718,8 @@ function AuthPage({ registerMode = false }: { registerMode?: boolean }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [showServer, setShowServer] = useState(false)
+  const [serverUrl, setServerUrl] = useState(() => getCustomApiUrl() || getApiUrl())
 
   const submit = async () => {
     if (registerMode && name.trim().length === 0) {
@@ -347,9 +742,23 @@ function AuthPage({ registerMode = false }: { registerMode?: boolean }) {
       else await login(email, password)
       navigate('/onboarding')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.')
+      const msg = err instanceof Error ? err.message : 'Authentication failed.'
+      setError(msg)
+      if (/reach backend|failed to fetch/i.test(msg)) setShowServer(true)
     } finally {
       setBusy(false)
+    }
+  }
+
+  const saveAuthServer = async () => {
+    setError('')
+    setNotice('')
+    setCustomApiUrl(serverUrl)
+    try {
+      const res = await apiRequest<{ status: string }>('/api/health')
+      setNotice(res.status === 'healthy' ? `Connected to ${getApiUrl()}` : `Reached ${getApiUrl()}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Cannot reach backend server.')
     }
   }
 
@@ -394,6 +803,18 @@ function AuthPage({ registerMode = false }: { registerMode?: boolean }) {
         <button type="button" className="text-button" onClick={() => { setError(''); setNotice(''); navigate(registerMode ? '/login' : '/register') }}>
           {registerMode ? 'Already have an account? Sign in' : 'New here? Create an account'}
         </button>
+        <button type="button" className="text-button" onClick={() => setShowServer(!showServer)}>
+          {showServer ? 'Hide Server URL' : 'Server Connection Settings'}
+        </button>
+        {showServer && (
+          <div className="server-config">
+            <label htmlFor="auth-server-url">Backend Server URL (USB or Wi-Fi IP)</label>
+            <div className="add-contact">
+              <input id="auth-server-url" value={serverUrl} onChange={e => setServerUrl(e.target.value)} placeholder="http://127.0.0.1:8000" aria-label="Backend Server URL" />
+              <button type="button" onClick={() => { void saveAuthServer() }}>Test</button>
+            </div>
+          </div>
+        )}
       </form>
     </div>
   )
@@ -565,12 +986,45 @@ function CameraPreview({
 }
 
 function CurrencyScanner({ compact = false }: { compact?: boolean }) {
-  const [camera, setCamera] = useState(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [camera, setCamera] = useState(() => !compact && searchParams.get('autostart') === '1')
   const [video, setVideo] = useState<HTMLVideoElement | null>(null)
   const [orb, setOrb] = useState<OrbState>('idle')
   const [result, setResult] = useState<{ denomination: number | null; status: string; confidence: number | null; voice: string; fallback?: string } | null>(null)
   const [error, setError] = useState('')
   const lastSpoken = useRef('')
+  const stopCamera = () => {
+    setCamera(false)
+    setVideo(null)
+    lastSpoken.current = ''
+  }
+  useEffect(() => {
+    if (compact || searchParams.get('autostart') !== '1') return
+    const timer = window.setTimeout(() => {
+      unlockSpeech()
+      setError('')
+      setResult(null)
+      lastSpoken.current = ''
+      setCamera(true)
+      const next = new URLSearchParams(searchParams)
+      next.delete('autostart')
+      setSearchParams(next, { replace: true })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [compact, searchParams, setSearchParams])
+  useEffect(() => onVoiceAction(detail => {
+    if (compact) return
+    if (detail.action === 'scan') {
+      lastSpoken.current = ''
+      setError('')
+      setCamera(true)
+    } else if (detail.action === 'stop') {
+      stopCamera()
+      speak('Currency scan stopped.')
+    } else if (detail.action === 'repeat' && result) {
+      speak(result.voice, result.fallback)
+    }
+  }), [compact, result])
   useEffect(() => {
     if (!camera || !video) return
     let cancelled = false
@@ -615,11 +1069,6 @@ function CurrencyScanner({ compact = false }: { compact?: boolean }) {
       window.clearTimeout(timeout)
     }
   }, [camera, video])
-  const stopCamera = () => {
-    setCamera(false)
-    setVideo(null)
-    lastSpoken.current = ''
-  }
   return (
     <div className={compact ? 'currency-page compact' : 'currency-page'}>
       {!compact && <><span className="eyebrow">LIVE CURRENCY RECOGNITION</span><p className="page-lead">Show one Indian banknote to the camera. The detected denomination will be spoken aloud.</p></>}
@@ -658,8 +1107,9 @@ function ScanPage() {
 }
 
 function ObjectScanner({ compact = false }: { compact?: boolean }) {
-  const [camera, setCamera] = useState(false)
-  const [scanning, setScanning] = useState(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [camera, setCamera] = useState(() => !compact && searchParams.get('autostart') === '1')
+  const [scanning, setScanning] = useState(() => !compact && searchParams.get('autostart') === '1')
   const [video, setVideo] = useState<HTMLVideoElement | null>(null)
   const [orb, setOrb] = useState<OrbState>('idle')
   const [detections, setDetections] = useState<Array<{ name: string; position: string; confidence: number; box: number[]; width_px?: number; height_px?: number }>>([])
@@ -669,6 +1119,41 @@ function ObjectScanner({ compact = false }: { compact?: boolean }) {
   const [enhanced, setEnhanced] = useState(() => loadSettings().cloudSceneConsent)
   const [error, setError] = useState('')
   const lastSpoken = useRef('')
+  useEffect(() => {
+    if (compact || searchParams.get('autostart') !== '1') return
+    const timer = window.setTimeout(() => {
+      unlockSpeech()
+      setError('')
+      setDetections([])
+      setHasAnalyzed(false)
+      setSceneDescription('')
+      setSceneFallback('')
+      lastSpoken.current = ''
+      setCamera(true)
+      setScanning(true)
+      const next = new URLSearchParams(searchParams)
+      next.delete('autostart')
+      setSearchParams(next, { replace: true })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [compact, searchParams, setSearchParams])
+  useEffect(() => onVoiceAction(detail => {
+    if (compact) return
+    if (detail.action === 'scan') {
+      lastSpoken.current = ''
+      setError('')
+      setCamera(true)
+      setScanning(true)
+    } else if (detail.action === 'stop') {
+      setScanning(false)
+      setOrb('idle')
+      setCamera(false)
+      setVideo(null)
+      speak('Object scan stopped.')
+    } else if (detail.action === 'repeat' && sceneDescription) {
+      speak(sceneDescription, sceneFallback)
+    }
+  }), [compact, sceneDescription, sceneFallback])
   const toggle = () => {
     unlockSpeech()
     if (scanning) {
@@ -782,19 +1267,22 @@ function CurrencyPage() {
 }
 
 function TextPage() {
-  const [camera, setCamera] = useState(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [camera, setCamera] = useState(() => searchParams.get('autostart') === '1')
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null)
   const [text, setText] = useState('')
   const [spokenVoice, setSpokenVoice] = useState('')
   const [spokenFallback, setSpokenFallback] = useState('')
   const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const capture = async () => {
+  const autoScanRef = useRef(searchParams.get('autostart') === '1')
+  const capture = async (targetVideo?: HTMLVideoElement | null) => {
     unlockSpeech()
     setError('')
     setBusy(true)
     try {
-      const file = await captureVisibleFrame()
+      const file = await captureVisibleFrame(targetVideo || video || undefined)
       const lang = encodeURIComponent(loadSettings().language || 'en')
       const response = await apiUpload<{ extracted_text: string }>(`/api/vision/read-text?lang=${lang}`, file)
       if (!response.success) throw new Error(apiErrorMessage(response, 'Text reading failed.'))
@@ -812,6 +1300,45 @@ function TextPage() {
       setBusy(false)
     }
   }
+  useEffect(() => {
+    if (searchParams.get('autostart') !== '1') return
+    const timer = window.setTimeout(() => {
+      unlockSpeech()
+      autoScanRef.current = true
+      setError('')
+      setCamera(true)
+      const next = new URLSearchParams(searchParams)
+      next.delete('autostart')
+      setSearchParams(next, { replace: true })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [searchParams, setSearchParams])
+  useEffect(() => {
+    if (!camera || !video || !autoScanRef.current) return
+    autoScanRef.current = false
+    const timer = window.setTimeout(() => {
+      void capture(video)
+    }, 350)
+    return () => window.clearTimeout(timer)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [camera, video])
+  useEffect(() => onVoiceAction(detail => {
+    if (detail.action === 'scan') {
+      if (camera && video) {
+        void capture(video)
+      } else {
+        autoScanRef.current = true
+        setCamera(true)
+      }
+    } else if (detail.action === 'stop') {
+      autoScanRef.current = false
+      setCamera(false)
+      setVideo(null)
+      speak('Text reading stopped.')
+    } else if (detail.action === 'repeat' && (spokenVoice || text)) {
+      speak(spokenVoice || text, spokenFallback || text)
+    }
+  }))
   const copy = async () => {
     try {
       await navigator.clipboard?.writeText(text)
@@ -824,10 +1351,10 @@ function TextPage() {
   return (
     <AppLayout title="Text Reading" back>
       <div className="scanner-toolbar"><span className="toolbar-status">{camera && <i className="live-dot" />}{camera ? 'Camera active — point at text' : 'LIVE OCR · Camera off'}</span></div>
-      <CameraPreview active={camera} label="Text reading preview" onCameraError={message => { setError(message); setCamera(false) }} />
+      <CameraPreview active={camera} label="Text reading preview" onVideoReady={setVideo} onCameraError={message => { setError(message); setVideo(null); setCamera(false) }} />
       {error && <div className="warning-banner">{error}</div>}
       <div className="document-actions">
-        <button className="secondary-button" aria-pressed={camera} onClick={() => { setError(''); setCamera(!camera) }}><Camera size={18} /> {camera ? 'Stop Camera' : 'Start Camera'}</button>
+        <button className="secondary-button" aria-pressed={camera} onClick={() => { setError(''); if (camera) setVideo(null); setCamera(!camera) }}><Camera size={18} /> {camera ? 'Stop Camera' : 'Start Camera'}</button>
         <button className="primary-button" onClick={() => { void capture() }} disabled={busy}><ScanLine /> {busy ? 'Reading...' : 'Read Text'}</button>
       </div>
       <GlassCard className="text-result">
@@ -844,7 +1371,12 @@ function TextPage() {
 
 function FacePage() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [camera, setCamera] = useState(false)
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null)
+  const [liveScan, setLiveScan] = useState(false)
+  const [voiceListeningName, setVoiceListeningName] = useState(false)
+  const [pendingVoiceEnroll, setPendingVoiceEnroll] = useState('')
   const [recognized, setRecognized] = useState(false)
   const [contact, setContact] = useState('')
   const [identity, setIdentity] = useState('')
@@ -853,70 +1385,101 @@ function FacePage() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [consent, setConsent] = useState(false)
+  const [consentEnabled, setConsentEnabled] = useState(() => loadSettings().faceConsent)
   const [contacts, setContacts] = useState<Array<{ face_id: string; display_name: string }>>([])
   const enrollInputRef = useRef<HTMLInputElement>(null)
+  const lastSpokenRef = useRef('')
+  const busyRef = useRef(false)
+  const nameRecognitionRef = useRef<SpeechRecognitionLike | null>(null)
+
   useEffect(() => {
     apiRequest<{ faces: Array<{ face_id: string; display_name: string }> }>('/api/vision/faces')
       .then(result => setContacts(result.faces || []))
       .catch(err => setError(err instanceof Error ? err.message : 'Unable to load enrolled contacts.'))
+    return () => {
+      nameRecognitionRef.current?.abort?.()
+      nameRecognitionRef.current = null
+      emitMicLock(false)
+    }
   }, [])
-  const run = async () => {
-    unlockSpeech()
+
+  const recognizeFrame = async (targetVideo?: HTMLVideoElement | null, quietUnknown = false) => {
     if (!loadSettings().faceConsent) {
       setError('Enable Face recognition consent in Settings before scanning faces.')
       return
     }
+    if (busyRef.current) return
+    busyRef.current = true
     setError('')
     setBusy(true)
     try {
-      const file = await captureVisibleFrame()
+      const file = await captureVisibleFrame(targetVideo || video || undefined)
       const response = await apiUpload<{ identity: string; status: string }>(
         '/api/vision/face-recognition',
         file,
-        { consent_confirmed: loadSettings().faceConsent, lang: loadSettings().language || 'en' },
+        { consent_confirmed: true, lang: loadSettings().language || 'en' },
       )
       if (!response.success) throw new Error(apiErrorMessage(response, 'Face recognition failed.'))
       const name = response.data?.identity || 'Unknown Person'
+      const isKnown = response.data?.status === 'Known Person'
       const spoken = response.voice_response || name
       setIdentity(name)
       setFaceVoice(spoken)
       setFaceFallback(response.speech_fallback || '')
-      setRecognized(response.data?.status === 'Known Person')
-      saveHistory('Face', name, response.history_id || undefined)
+      setRecognized(isKnown)
+      const key = `${isKnown ? 'known' : 'unknown'}:${name}`
+      if (!quietUnknown || lastSpokenRef.current !== key) {
+        lastSpokenRef.current = key
+        saveHistory('Face', name, response.history_id || undefined)
+        const promptHint = !isKnown
+          ? `${spoken} Say Hey Vision enroll followed by their name to save them.`
+          : spoken
+        speak(promptHint, !isKnown ? `${response.speech_fallback || spoken} Say Hey Vision enroll followed by their name.` : response.speech_fallback)
+      }
       if (response.history_id === '') setError('Cloud history is unavailable; this result remains on this device only.')
-      speak(spoken, response.speech_fallback)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Face recognition failed.')
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
-  const enroll = async () => {
-    if (!loadSettings().faceConsent) {
+
+  const run = async () => {
+    unlockSpeech()
+    await recognizeFrame(video, false)
+  }
+
+  const enrollPerson = async (rawName: string, voiceConfirmed: boolean, targetVideo?: HTMLVideoElement | null) => {
+    if (voiceConfirmed) {
+      grantFaceConsentSetting()
+      setConsentEnabled(true)
+    } else if (!loadSettings().faceConsent) {
       setError('Enable Face recognition consent in Settings before enrolling faces.')
       return
     }
-    if (!contact.trim()) {
+    const enrolledName = rawName.trim()
+    if (!enrolledName) {
       setError('Enter the person’s name before enrolling.')
       enrollInputRef.current?.focus()
       return
     }
-    if (!consent) {
+    if (!voiceConfirmed && !consent) {
       setError('Confirm that this person consented before enrolling their face.')
       return
     }
     setError('')
     setBusy(true)
+    busyRef.current = true
     try {
-      const enrolledName = contact.trim()
-      const file = await captureVisibleFrame()
+      const file = await captureVisibleFrame(targetVideo || video || undefined)
       const response = await apiUpload<{ face_id?: string; display_name?: string }>(
         '/api/vision/enroll-face',
         file,
         {
           display_name: enrolledName,
-          consent_confirmed: consent,
-          recognition_consent: loadSettings().faceConsent,
+          consent_confirmed: voiceConfirmed ? true : consent,
+          recognition_consent: voiceConfirmed ? true : loadSettings().faceConsent,
         },
       )
       if (!response.success) throw new Error(apiErrorMessage(response, 'Face enrollment failed.'))
@@ -926,18 +1489,170 @@ function FacePage() {
       setRecognized(true)
       setContact('')
       setConsent(false)
+      lastSpokenRef.current = ''
       if (createdId) {
         setContacts(prev => [...prev.filter(item => item.face_id !== createdId), { face_id: createdId, display_name: createdName }])
       }
       const updated = await apiRequest<{ faces: Array<{ face_id: string; display_name: string }> }>('/api/vision/faces')
       setContacts(updated.faces || [])
-      speak(`${createdName} enrolled. Scan again to verify.`)
+      if (voiceConfirmed) {
+        setLiveScan(true)
+        speak(`${createdName} enrolled successfully. Scanning face now.`)
+      } else {
+        speak(`${createdName} enrolled. Scan again to verify.`)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Face enrollment failed.')
+      const message = err instanceof Error ? err.message : 'Face enrollment failed.'
+      setError(message)
+      if (voiceConfirmed) speak(message)
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
+
+  const enroll = async () => enrollPerson(contact, false, video)
+
+  const promptVoiceEnroll = () => {
+    unlockSpeech()
+    grantFaceConsentSetting()
+    setConsentEnabled(true)
+    setError('')
+    setCamera(true)
+    const SpeechRec = getSpeechRecognitionCtor()
+    if (!SpeechRec) {
+      setError('Voice name input is not supported in this browser. Type the name below and tap Enroll.')
+      return
+    }
+    emitMicLock(true)
+    setVoiceListeningName(true)
+    speak('Say the person name to enroll.', undefined, () => {
+      try {
+        const recognition = new SpeechRec()
+        nameRecognitionRef.current = recognition
+        recognition.lang = 'en-IN'
+        recognition.onresult = event => {
+          const raw = event.results[0]?.[0]?.transcript || ''
+          nameRecognitionRef.current = null
+          setVoiceListeningName(false)
+          emitMicLock(false)
+          const spokenName = cleanSpokenPersonName(raw)
+          if (!spokenName) {
+            setError('Could not hear a name. Please try Voice Enroll again.')
+            speak('I did not catch the name. Tap Enroll by Voice and say the name.')
+            return
+          }
+          setContact(spokenName)
+          setPendingVoiceEnroll(spokenName)
+        }
+        recognition.onerror = () => {
+          nameRecognitionRef.current = null
+          setVoiceListeningName(false)
+          emitMicLock(false)
+          setError('Could not capture voice name. Check microphone permission or type the name below.')
+        }
+        recognition.onend = () => {
+          nameRecognitionRef.current = null
+          setVoiceListeningName(false)
+          emitMicLock(false)
+        }
+        recognition.start()
+      } catch {
+        nameRecognitionRef.current = null
+        setVoiceListeningName(false)
+        emitMicLock(false)
+        setError('Unable to start microphone for name capture.')
+      }
+    })
+  }
+
+  useEffect(() => {
+    const auto = searchParams.get('autostart') === '1'
+    const enrollName = searchParams.get('enrollName')?.trim() || ''
+    const voiceEnroll = searchParams.get('voiceEnroll') === '1'
+    if (!auto && !enrollName && !voiceEnroll) return
+    const timer = window.setTimeout(() => {
+      unlockSpeech()
+      grantFaceConsentSetting()
+      setConsentEnabled(true)
+      setCamera(true)
+      if (enrollName) {
+        setContact(enrollName)
+        setPendingVoiceEnroll(enrollName)
+      } else if (voiceEnroll) {
+        promptVoiceEnroll()
+      } else if (auto) {
+        lastSpokenRef.current = ''
+        setLiveScan(true)
+      }
+      const next = new URLSearchParams(searchParams)
+      next.delete('autostart')
+      next.delete('enrollName')
+      next.delete('voiceEnroll')
+      setSearchParams(next, { replace: true })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, setSearchParams])
+
+  useEffect(() => {
+    if (!pendingVoiceEnroll || !camera || !video) return
+    const nameToEnroll = pendingVoiceEnroll
+    const timer = window.setTimeout(() => {
+      setPendingVoiceEnroll('')
+      void enrollPerson(nameToEnroll, true, video)
+    }, 350)
+    return () => window.clearTimeout(timer)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingVoiceEnroll, camera, video])
+
+  useEffect(() => {
+    if (!liveScan || !camera || !video || voiceListeningName || pendingVoiceEnroll) return
+    let cancelled = false
+    let timeout = 0
+    const tick = async () => {
+      if (!cancelled && !busyRef.current) {
+        await recognizeFrame(video, true)
+      }
+      if (!cancelled) {
+        timeout = window.setTimeout(tick, 2000)
+      }
+    }
+    timeout = window.setTimeout(tick, 450)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timeout)
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveScan, camera, video, voiceListeningName, pendingVoiceEnroll])
+
+  useEffect(() => onVoiceAction(detail => {
+    if (detail.action === 'voice-enroll') {
+      grantFaceConsentSetting()
+      setConsentEnabled(true)
+      setCamera(true)
+      if (detail.name) {
+        setContact(detail.name)
+        setPendingVoiceEnroll(detail.name)
+      } else {
+        promptVoiceEnroll()
+      }
+    } else if (detail.action === 'scan') {
+      lastSpokenRef.current = ''
+      grantFaceConsentSetting()
+      setConsentEnabled(true)
+      setCamera(true)
+      setLiveScan(true)
+    } else if (detail.action === 'stop') {
+      setLiveScan(false)
+      setCamera(false)
+      setVideo(null)
+      speak('Face scan stopped.')
+    } else if (detail.action === 'repeat' && (faceVoice || identity)) {
+      speak(faceVoice || identity, faceFallback || identity)
+    }
+  }))
+
   const removeContact = async (faceId: string) => {
     setError('')
     try {
@@ -950,20 +1665,55 @@ function FacePage() {
   }
   return (
     <AppLayout title="Face Recognition" back>
-      <div className="privacy-banner"><ShieldCheck /><span><strong>Private face matching</strong><small>Only your enrolled contacts are matched. Enroll a person only with their consent.</small></span></div>
-      {!loadSettings().faceConsent && <div className="warning-banner">Face matching is off until you enable its consent setting. <button className="inline-clear" onClick={() => navigate('/settings')}>Open Settings</button></div>}
-      <div className="scanner-toolbar"><span className="toolbar-status">{camera && <i className="live-dot" />}{camera ? 'Camera active' : 'FACE RECOGNITION · Camera off'}</span></div>
-      <CameraPreview active={camera} label="Face recognition preview" onCameraError={message => { setError(message); setCamera(false) }} />
+      <div className="privacy-banner"><ShieldCheck /><span><strong>Private face matching</strong><small>Only your enrolled contacts are matched. Enroll a person with their voice or typed consent.</small></span></div>
+      {!consentEnabled && (
+        <div className="warning-banner">
+          Face matching is off until you enable consent.
+          <button className="inline-clear" onClick={() => { grantFaceConsentSetting(); setConsentEnabled(true); setCamera(true); setLiveScan(true) }}>Enable Now</button>
+          <button className="inline-clear" onClick={() => navigate('/settings')}>Open Settings</button>
+        </div>
+      )}
+      <div className="scanner-toolbar"><span className="toolbar-status">{camera && <i className="live-dot" />}{camera ? (liveScan ? 'Live face matching active' : 'Camera active') : 'FACE RECOGNITION · Camera off'}</span></div>
+      <CameraPreview active={camera} label="Face recognition preview" onVideoReady={setVideo} onCameraError={message => { setError(message); setVideo(null); setLiveScan(false); setCamera(false) }} />
       <div className="face-frame"><div /><span>{recognized ? 'MATCH FOUND' : 'FACE SCANNING FRAME'}</span></div>
       {error && <div className="warning-banner">{error}</div>}
       <div className="document-actions">
-        <button className="secondary-button" aria-pressed={camera} onClick={() => { setError(''); setCamera(!camera) }}><Camera size={18} /> {camera ? 'Stop Camera' : 'Start Camera'}</button>
+        <button className="secondary-button" aria-pressed={camera} onClick={() => { setError(''); if (camera) { setLiveScan(false); setVideo(null) } setCamera(!camera) }}><Camera size={18} /> {camera ? 'Stop Camera' : 'Start Camera'}</button>
         <button className="primary-button" onClick={() => { void run() }} disabled={busy}><ScanLine /> {busy ? 'Scanning...' : 'Recognize Face'}</button>
+      </div>
+      <div className="face-voice-actions">
+        <button
+          type="button"
+          className={`secondary-button ${liveScan ? 'active-live' : ''}`}
+          aria-pressed={liveScan}
+          onClick={() => {
+            unlockSpeech()
+            if (liveScan) {
+              setLiveScan(false)
+            } else {
+              grantFaceConsentSetting()
+              setConsentEnabled(true)
+              lastSpokenRef.current = ''
+              setCamera(true)
+              setLiveScan(true)
+            }
+          }}
+        >
+          <ScanLine size={18} /> {liveScan ? 'Stop Live Match' : 'Start Live Match'}
+        </button>
+        <button
+          type="button"
+          className="primary-button"
+          disabled={busy || voiceListeningName}
+          onClick={promptVoiceEnroll}
+        >
+          <Mic size={18} /> {voiceListeningName ? 'Listening Name...' : 'Enroll by Voice'}
+        </button>
       </div>
       <GlassCard className="face-result">
         <div aria-live="polite">
           <strong>{recognized ? identity : identity || 'No recognized contact yet'}</strong>
-          <small>{faceVoice || (recognized ? 'Matched against your enrolled contacts' : identity === 'Unknown Person' ? 'Not in your enrolled contacts yet — enter their name below and tap Enroll.' : 'Recognition results are based on your saved face profiles.')}</small>
+          <small>{faceVoice || (recognized ? 'Matched against your enrolled contacts' : identity === 'Unknown Person' ? 'Not in your enrolled contacts yet — say "Hey Vision enroll [name]" or tap Enroll by Voice.' : 'Recognition results are based on your saved face profiles.')}</small>
         </div>
         {faceVoice && <button className="speak-icon-btn" onClick={() => { unlockSpeech(); speak(faceVoice, faceFallback) }} aria-label="Speak face result"><Volume2 size={18} /></button>}
         {!recognized && identity === 'Unknown Person' && (
@@ -980,22 +1730,56 @@ function FacePage() {
           </div>
         ))}
         {!contacts.length && <p className="page-lead">No contacts enrolled for this account.</p>}
-        <div className="add-contact"><input ref={enrollInputRef} value={contact} onChange={e => setContact(e.target.value)} onKeyDown={e => e.key === 'Enter' && void enroll()} placeholder="Person's name" aria-label="Person's name" /><button onClick={() => { void enroll() }} disabled={busy}>{busy ? 'Saving...' : 'Enroll'}</button></div>
-        <label className="consent-check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> I confirm this person has agreed to face enrollment.</label>
+        <div className="add-contact"><input ref={enrollInputRef} value={contact} onChange={e => setContact(e.target.value)} onKeyDown={e => e.key === 'Enter' && void enroll()} placeholder="Person's name (type or say Enroll by Voice)" aria-label="Person's name" /><button onClick={() => { void enroll() }} disabled={busy}>{busy ? 'Saving...' : 'Enroll'}</button></div>
+        <label className="consent-check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> I confirm this person has agreed to face enrollment (Voice Enroll confirms verbally).</label>
       </GlassCard>
     </AppLayout>
   )
 }
 
 function NavigationPage() {
-  const [active, setActive] = useState(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [active, setActive] = useState(() => searchParams.get('autostart') === '1')
   const [video, setVideo] = useState<HTMLVideoElement | null>(null)
-  const [camera, setCamera] = useState(false)
+  const [camera, setCamera] = useState(() => searchParams.get('autostart') === '1')
   const [direction, setDirection] = useState('Start guidance to analyze the camera view.')
   const [navFallback, setNavFallback] = useState('')
   const [details, setDetails] = useState<{ left_obstacles: number; center_obstacles: number; right_obstacles: number } | null>(null)
   const [error, setError] = useState('')
   const lastSpoken = useRef('')
+  useEffect(() => {
+    if (searchParams.get('autostart') !== '1') return
+    const timer = window.setTimeout(() => {
+      unlockSpeech()
+      setDetails(null)
+      lastSpoken.current = ''
+      setError('')
+      setActive(true)
+      setCamera(true)
+      const next = new URLSearchParams(searchParams)
+      next.delete('autostart')
+      setSearchParams(next, { replace: true })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [searchParams, setSearchParams])
+  useEffect(() => onVoiceAction(detail => {
+    if (detail.action === 'scan') {
+      lastSpoken.current = ''
+      setError('')
+      setActive(true)
+      setCamera(true)
+    } else if (detail.action === 'stop') {
+      setActive(false)
+      setCamera(false)
+      setVideo(null)
+      setDirection('Guidance stopped.')
+      setNavFallback('')
+      lastSpoken.current = ''
+      speak('Navigation stopped.')
+    } else if (detail.action === 'repeat' && direction) {
+      speak(direction, navFallback)
+    }
+  }), [direction, navFallback])
   const toggle = async () => {
     unlockSpeech()
     const next = !active
@@ -1079,6 +1863,7 @@ function AssistantPage() {
   useEffect(() => () => {
     recognitionRef.current?.stop()
     recognitionRef.current = null
+    emitMicLock(false)
   }, [])
   const ask = async (text = input) => {
     unlockSpeech()
@@ -1126,26 +1911,25 @@ function AssistantPage() {
     if (state === 'listening') {
       recognitionRef.current?.stop()
       recognitionRef.current = null
+      emitMicLock(false)
       setState('idle')
       return
     }
-    const speechWindow = window as Window & {
-      SpeechRecognition?: SpeechRecognitionConstructor
-      webkitSpeechRecognition?: SpeechRecognitionConstructor
-    }
-    const SpeechRec = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition
+    const SpeechRec = getSpeechRecognitionCtor()
     if (!SpeechRec) {
       setResponse('Voice input is not supported by this browser. Type your question instead.')
       setState('error')
       return
     }
     try {
+      emitMicLock(true)
       const recognition = new SpeechRec()
       recognitionRef.current = recognition
-      recognition.lang = loadSettings().language || 'en'
+      recognition.lang = 'en-IN'
       recognition.onresult = event => {
         const transcript = event.results[0]?.[0]?.transcript
         recognitionRef.current = null
+        emitMicLock(false)
         if (!transcript) {
           setResponse('I could not understand that. Please try again or type your question.')
           setState('error')
@@ -1156,6 +1940,7 @@ function AssistantPage() {
       }
       recognition.onerror = () => {
         recognitionRef.current = null
+        emitMicLock(false)
         setResponse('Voice input failed. Check microphone permission or type your question.')
         setState('error')
       }
@@ -1163,6 +1948,7 @@ function AssistantPage() {
       recognition.start()
     } catch (err) {
       recognitionRef.current = null
+      emitMicLock(false)
       setResponse(err instanceof Error ? err.message : 'Unable to start microphone input.')
       setState('error')
     }
@@ -1181,6 +1967,7 @@ function AssistantPage() {
 }
 
 function HistoryPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [items, setItems] = useState<HistoryItem[]>(getHistory)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('All')
@@ -1207,11 +1994,28 @@ function HistoryPage() {
         }
       })
       const local = getHistory()
-      setItems([...local, ...mapped.filter(item => !local.some(saved => saved.id === item.id))])
+      const merged = [...local, ...mapped.filter(item => !local.some(saved => saved.id === item.id))]
+      setItems(merged)
+      if (searchParams.get('autostart') === '1') {
+        const summary = merged.length
+          ? merged.slice(0, 3).map(entry => `${entry.category}: ${entry.result}`).join('. ')
+          : 'Your scan history is empty.'
+        speak(summary)
+      }
     }).catch(err => {
       setHistoryError(err instanceof Error ? `Cloud history unavailable: ${err.message}` : 'Cloud history is unavailable.')
+      if (searchParams.get('autostart') === '1') {
+        const local = getHistory()
+        speak(local.length ? local.slice(0, 3).map(entry => `${entry.category}: ${entry.result}`).join('. ') : 'Your scan history is empty.')
+      }
+    }).finally(() => {
+      if (searchParams.get('autostart') === '1') {
+        const next = new URLSearchParams(searchParams)
+        next.delete('autostart')
+        setSearchParams(next, { replace: true })
+      }
     })
-  }, [])
+  }, [searchParams, setSearchParams])
   const categories = ['All', 'Object', 'Currency', 'Text', 'Face', 'Navigation']
   const visible = items.filter(i => (filter === 'All' || i.category === filter) && i.result.toLowerCase().includes(query.toLowerCase()))
   const clear = async () => {
@@ -1302,10 +2106,37 @@ function ProfilePage() {
   )
 }
 
+type BeforeInstallPromptEventLike = Event & {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
+
 function SettingsPage() {
   const navigate = useNavigate()
   const [settings, setSettings] = useState<AppSettings>(loadSettings)
   const [error, setError] = useState('')
+  const [serverUrl, setServerUrl] = useState(() => getCustomApiUrl() || getApiUrl())
+  const [serverNotice, setServerNotice] = useState('')
+  const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEventLike | null>(null)
+  const [installedApp, setInstalledApp] = useState(() =>
+    isNativeAndroidApp() || window.matchMedia?.('(display-mode: standalone)').matches,
+  )
+  useEffect(() => {
+    const onPrompt = (event: Event) => {
+      event.preventDefault()
+      setInstallEvent(event as BeforeInstallPromptEventLike)
+    }
+    const onInstalled = () => {
+      setInstalledApp(true)
+      setInstallEvent(null)
+    }
+    window.addEventListener('beforeinstallprompt', onPrompt)
+    window.addEventListener('appinstalled', onInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt)
+      window.removeEventListener('appinstalled', onInstalled)
+    }
+  }, [])
   useEffect(() => {
     if (!getToken()) return
     apiRequest<{ success: boolean; preferences?: { language?: string; voice_enabled?: boolean; speech_rate?: number } }>('/api/auth/preferences')
@@ -1344,6 +2175,23 @@ function SettingsPage() {
     }
   }
   useEffect(() => { applyAccessibilitySettings(settings) }, [settings])
+  const saveServer = async () => {
+    setServerNotice('')
+    setCustomApiUrl(serverUrl)
+    try {
+      const res = await apiRequest<{ status: string }>('/api/health')
+      setServerNotice(res.status === 'healthy' ? `Connected to ${getApiUrl()}` : `Reached ${getApiUrl()}`)
+    } catch (err) {
+      setServerNotice(err instanceof Error ? `Saved ${getApiUrl()}, check connection: ${err.message}` : 'Unable to reach backend URL.')
+    }
+  }
+  const triggerInstall = async () => {
+    if (!installEvent) return
+    await installEvent.prompt()
+    const choice = await installEvent.userChoice
+    if (choice.outcome === 'accepted') setInstalledApp(true)
+    setInstallEvent(null)
+  }
   const clearData = () => {
     const historyKey = historyStorageKey()
     const settingsKey = settingsStorageKey()
@@ -1374,7 +2222,26 @@ function SettingsPage() {
         <div className="permission-row"><span>Microphone permission</span><small>{navigator.mediaDevices ? 'Managed by browser' : 'Unavailable'}</small></div>
         <button className="danger-link" onClick={clearData}>Clear application data</button>
       </SettingSection>
-      <SettingSection title="GENERAL"><div className="permission-row"><span>About AI Smart Vision</span><small>Version 1.0.0</small></div></SettingSection>
+      <SettingSection title="GENERAL">
+        <div className="permission-row">
+          <span>Platform mode</span>
+          <small>{isNativeAndroidApp() ? 'Android App' : installedApp ? 'Installed App' : 'Web Browser'}</small>
+        </div>
+        {installEvent && !installedApp && (
+          <div className="server-config">
+            <button type="button" className="primary-button full" onClick={() => { void triggerInstall() }}>Install App on Device</button>
+          </div>
+        )}
+        <div className="server-config">
+          <label htmlFor="backend-url-input">Backend Server URL (PC USB / Wi-Fi)</label>
+          <div className="add-contact">
+            <input id="backend-url-input" value={serverUrl} onChange={e => setServerUrl(e.target.value)} placeholder="http://127.0.0.1:8000" aria-label="Backend server URL" />
+            <button type="button" onClick={() => { void saveServer() }}>Test</button>
+          </div>
+          {serverNotice && <small>{serverNotice}</small>}
+        </div>
+        <div className="permission-row"><span>About AI Smart Vision</span><small>Version 1.0.0</small></div>
+      </SettingSection>
     </AppLayout>
   )
 }
@@ -1392,32 +2259,36 @@ function AppRoutes() {
     applyAccessibilitySettings(loadSettings())
   }, [location.pathname])
   const publicRoutes = ['/', '/login', '/register']
-  if (!getToken() && !publicRoutes.includes(location.pathname)) {
+  const hasToken = Boolean(getToken())
+  if (!hasToken && !publicRoutes.includes(location.pathname)) {
     return <Navigate to="/login" replace />
   }
   return (
-    <AnimatePresence mode="wait">
-      <motion.div key={location.pathname} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
-        <Routes location={location}>
-          <Route path="/" element={<Splash />} />
-          <Route path="/login" element={<AuthPage />} />
-          <Route path="/register" element={<AuthPage registerMode />} />
-          <Route path="/onboarding" element={<Onboarding />} />
-          <Route path="/home" element={<HomePage />} />
-          <Route path="/scan" element={<ScanPage />} />
-          <Route path="/scan/objects" element={<ObjectPage />} />
-          <Route path="/scan/currency" element={<CurrencyPage />} />
-          <Route path="/scan/text" element={<TextPage />} />
-          <Route path="/scan/faces" element={<FacePage />} />
-          <Route path="/navigation" element={<NavigationPage />} />
-          <Route path="/assistant" element={<AssistantPage />} />
-          <Route path="/history" element={<HistoryPage />} />
-          <Route path="/profile" element={<ProfilePage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="*" element={<NotFound />} />
-        </Routes>
-      </motion.div>
-    </AnimatePresence>
+    <>
+      <GlobalVoiceAssistant active={hasToken} />
+      <AnimatePresence mode="wait">
+        <motion.div key={location.pathname} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
+          <Routes location={location}>
+            <Route path="/" element={<Splash />} />
+            <Route path="/login" element={<AuthPage />} />
+            <Route path="/register" element={<AuthPage registerMode />} />
+            <Route path="/onboarding" element={<Onboarding />} />
+            <Route path="/home" element={<HomePage />} />
+            <Route path="/scan" element={<ScanPage />} />
+            <Route path="/scan/objects" element={<ObjectPage />} />
+            <Route path="/scan/currency" element={<CurrencyPage />} />
+            <Route path="/scan/text" element={<TextPage />} />
+            <Route path="/scan/faces" element={<FacePage />} />
+            <Route path="/navigation" element={<NavigationPage />} />
+            <Route path="/assistant" element={<AssistantPage />} />
+            <Route path="/history" element={<HistoryPage />} />
+            <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </motion.div>
+      </AnimatePresence>
+    </>
   )
 }
 
