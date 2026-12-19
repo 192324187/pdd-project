@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli'
 
 const config: CapacitorConfig = {
-  appId: 'com.aismartvision.app',
+  appId: 'com.aismartvision.mobile',
   appName: 'AI Smart Vision',
   webDir: 'dist',
   server: {
