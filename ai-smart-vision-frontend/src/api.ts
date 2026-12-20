@@ -182,6 +182,18 @@ export async function apiUpload<T = unknown>(path: string, file: Blob, fields: R
   return apiRequest<ApiResponse<T>>(path, { method: 'POST', body: form })
 }
 
+export async function apiAskGemini(question: string, context: string, lang: string, file?: Blob | null): Promise<ApiResponse<{ question: string; answer: string; context: string }>> {
+  const form = new FormData()
+  form.append('question', question)
+  form.append('context', context)
+  form.append('lang', lang)
+  if (file) form.append('file', file, 'capture.jpg')
+  return apiRequest<ApiResponse<{ question: string; answer: string; context: string }>>('/api/vision/ask-gemini', {
+    method: 'POST',
+    body: form,
+  })
+}
+
 export async function login(email: string, password: string) {
   const result = await apiRequest<{ success: boolean; uid: string; id_token: string; refresh_token?: string; email?: string; display_name?: string }>(
     '/api/auth/login',

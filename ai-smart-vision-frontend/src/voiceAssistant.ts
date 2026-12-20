@@ -1,5 +1,6 @@
 export type SpeechRecognitionAlternativeLike = {
   transcript: string
+  confidence?: number
 }
 
 export type SpeechRecognitionResultLike = {
@@ -44,13 +45,15 @@ export type VoiceCommandIntent =
   | VoiceRouteIntent
   | { type: 'enroll-face'; name: string }
   | { type: 'enroll-face-prompt' }
+  | { type: 'gemini-ask'; query: string }
   | { type: 'page-action'; action: 'scan' | 'stop' | 'repeat' }
   | { type: 'help' }
   | { type: 'ignore' }
 
 export type VoicePageActionDetail = {
-  action: 'scan' | 'stop' | 'repeat' | 'voice-enroll'
+  action: 'scan' | 'stop' | 'repeat' | 'voice-enroll' | 'gemini-ask'
   name?: string
+  query?: string
 }
 
 const VOICE_ACTION_EVENT = 'smartvision:voice-action'
@@ -84,6 +87,14 @@ export function cleanSpokenPersonName(raw: string): string {
     .join(' ')
 }
 
+export function isTtsEcho(transcript: string, lastSpoken: string): boolean {
+  const heardWords = transcript.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(w => w.length >= 2)
+  const spokenSet = new Set(lastSpoken.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(w => w.length >= 2))
+  if (!heardWords.length || !spokenSet.size) return false
+  const overlap = heardWords.filter(w => spokenSet.has(w)).length
+  return overlap / heardWords.length >= 0.65 && heardWords.length >= 3
+}
+
 export function stripWakeWord(transcript: string): { hasWake: boolean; command: string } {
   const trimmed = transcript.trim()
   if (!trimmed) return { hasWake: false, command: '' }
@@ -106,10 +117,20 @@ export function stripWakeWord(transcript: string): { hasWake: boolean; command: 
   return { hasWake: false, command: trimmed }
 }
 
-export function parseVoiceCommand(transcript: string, awake: boolean): VoiceCommandIntent {
-  const { hasWake, command } = stripWakeWord(transcript)
+export function parseVoiceCommand(transcript: string, awake: boolean, ownerKeyword = ''): VoiceCommandIntent {
+  const { hasWake, command: rawCmd } = stripWakeWord(transcript)
   if (!hasWake && !awake) {
     return { type: 'ignore' }
+  }
+
+  let command = rawCmd
+  const pass = ownerKeyword.trim().toLowerCase()
+  if (pass) {
+    const passRegex = new RegExp(`^${pass.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b[\\s,.:!?-]*`, 'i')
+    if (hasWake && !passRegex.test(command)) {
+      return { type: 'ignore' }
+    }
+    command = command.replace(passRegex, '').trim()
   }
 
   if (hasWake && !command) {
@@ -117,14 +138,26 @@ export function parseVoiceCommand(transcript: string, awake: boolean): VoiceComm
   }
 
   const normalized = command
-    .replace(/^(?:please|can you|could you|open|start|launch|go to|show|check|turn on)\s+/i, '')
+    .replace(/^(?:please|can you|could you|go to|navigate to|take me to|switch to|open|start|launch|show|check|turn on)\s+/i, '')
     .trim()
   const lower = command.toLowerCase()
+
+  // Direct Gemini Q&A search ("search in gemini ...", "ask gemini ...", "tell me about ...")
+  const geminiMatch = command.match(
+    /^(?:(?:please|can you|could you)\s+)?(?:search\s+in\s+gemini|ask\s+gemini|search\s+gemini|gemini\s+search|gemini|find\s+answer(?:\s+for|\s+about)?|tell\s+me\s+about|explain|search(?:\s+for)?)\s+(.+)$/i,
+  )
+  if (geminiMatch && geminiMatch[1]?.trim()) {
+    return { type: 'gemini-ask', query: geminiMatch[1].trim() }
+  }
+  if (/\b(?:in\s+gemini|from\s+gemini|with\s+gemini|ask\s+gemini|search\s+gemini)\b/i.test(lower)) {
+    const stripped = command.replace(/\b(?:search|ask|in|from|with|gemini)\b/gi, ' ').replace(/\s+/g, ' ').trim()
+    return { type: 'gemini-ask', query: stripped || command }
+  }
 
   // Face enrollment must match before general "face" routing.
   if (/\b(?:enroll|register|save face|add face|add contact|add person|new face)\b/i.test(lower)) {
     const candidate = cleanSpokenPersonName(command)
-    const genericWords = new Set(['face', 'person', 'contact', 'name', 'someone', 'this', 'me', 'recognition'])
+    const genericWords = new Set(['face', 'person', 'contact', 'name', 'someone', 'this', 'me', 'recognition', 'regination'])
     if (candidate && !genericWords.has(candidate.toLowerCase())) {
       return { type: 'enroll-face', name: candidate }
     }
@@ -139,7 +172,7 @@ export function parseVoiceCommand(transcript: string, awake: boolean): VoiceComm
     return { type: 'page-action', action: 'repeat' }
   }
 
-  if (/\b(currency|money|rupee|rupees|cash|banknote|bank note|note|notes|paisa|denomination)\b/i.test(lower)) {
+  if (/\b(currency|money|rupee|rupees|dollar|dollars|euro|euros|cash|banknote|bank note|note|notes|paisa|denomination)\b/i.test(lower)) {
     return {
       type: 'route',
       path: '/scan/currency?autostart=1',
@@ -192,6 +225,14 @@ export function parseVoiceCommand(transcript: string, awake: boolean): VoiceComm
     }
   }
 
+  if (/\b(profile|account)\b/i.test(lower)) {
+    return {
+      type: 'route',
+      path: '/profile',
+      spoken: 'Opening profile.',
+    }
+  }
+
   if (/\b(home|main screen|main menu|dashboard)\b/i.test(lower)) {
     return {
       type: 'route',
@@ -208,7 +249,7 @@ export function parseVoiceCommand(transcript: string, awake: boolean): VoiceComm
     }
   }
 
-  if (/\b(assistant|ask)\b/i.test(lower)) {
+  if (/\b(assistant|chat)\b/i.test(lower)) {
     return {
       type: 'route',
       path: '/assistant',
@@ -222,9 +263,8 @@ export function parseVoiceCommand(transcript: string, awake: boolean): VoiceComm
 
   if (hasWake && normalized) {
     return {
-      type: 'route',
-      path: '/scan/objects?autostart=1',
-      spoken: `Starting object scan for ${normalized}.`,
+      type: 'gemini-ask',
+      query: normalized,
     }
   }
 

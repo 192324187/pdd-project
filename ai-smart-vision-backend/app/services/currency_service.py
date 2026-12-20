@@ -142,17 +142,58 @@ class CurrencyDetectionService:
         if not candidates:
             return {
                 "currency": "INR",
+                "currency_name": "Indian Rupee",
+                "country": "India",
                 "denomination": None,
                 "status": "Not Money",
                 "confidence": None,
             }, VoiceService(lang).currency_description(None)
 
         best = candidates[0]
-        voice = VoiceService(lang).currency_description(best["denomination"])
+        voice = VoiceService(lang).currency_description(best["denomination"], "INR", "Indian Rupee", "India")
         return {
             "currency": "INR",
+            "currency_name": "Indian Rupee",
+            "country": "India",
             "denomination": best["denomination"],
             "status": "Detected",
             "confidence": best["confidence"],
             "candidates": candidates,
         }, voice
+
+    def detect_international_ocr(self, image, lang: str = "en") -> tuple[dict, str] | None:
+        if not hasattr(image, "shape"):
+            return None
+        resized = resize_image(image, 960)
+        ocr_text = _extract_ocr_text(resized)
+        if not ocr_text:
+            return None
+        words = set(re.findall(r"[a-z]+", ocr_text.lower()))
+        if words & _DOCUMENT_KEYWORDS:
+            return None
+
+        lower = ocr_text.lower()
+        currency_rules = [
+            (("reserve bank of india", "bharatiya", "rupees", "rupee"), "INR", "Indian Rupee", "India", {1, 2, 5, 10, 20, 50, 100, 200, 500, 2000}),
+            (("federal reserve", "united states of america", "dollar", "dollars"), "USD", "US Dollar", "United States", {1, 2, 5, 10, 20, 50, 100}),
+            (("euro", "euros", "bce ecb", "ezb"), "EUR", "Euro", "Eurozone", {5, 10, 20, 50, 100, 200, 500}),
+            (("bank of england", "pounds", "pound sterling"), "GBP", "British Pound", "United Kingdom", {5, 10, 20, 50}),
+            (("united arab emirates", "dirham", "dirhams", "central bank of the uae"), "AED", "UAE Dirham", "United Arab Emirates", {5, 10, 20, 50, 100, 200, 500, 1000}),
+            (("saudi", "riyal", "riyals", "sama"), "SAR", "Saudi Riyal", "Saudi Arabia", {1, 5, 10, 50, 100, 500}),
+            (("bank of japan", "nippon", "yen"), "JPY", "Japanese Yen", "Japan", {1000, 2000, 5000, 10000}),
+        ]
+        numbers = [int(n) for n in re.findall(r"\b(\d{1,5})\b", lower)]
+        for markers, code, cname, country, valid_amounts in currency_rules:
+            if any(marker in lower for marker in markers):
+                matched = next((n for n in numbers if n in valid_amounts), None)
+                if matched is not None:
+                    voice = VoiceService(lang).currency_description(matched, code, cname, country)
+                    return {
+                        "currency": code,
+                        "currency_name": cname,
+                        "country": country,
+                        "denomination": matched,
+                        "status": "Detected",
+                        "confidence": 0.85,
+                    }, voice
+        return None

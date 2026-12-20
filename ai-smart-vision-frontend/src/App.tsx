@@ -10,6 +10,7 @@ import {
   BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams,
 } from 'react-router-dom'
 import {
+  apiAskGemini,
   apiRequest,
   apiUpload,
   captureVisibleFrame,
@@ -30,6 +31,7 @@ import {
   emitMicLock,
   emitTtsState,
   getSpeechRecognitionCtor,
+  isTtsEcho,
   onMicLock,
   onTtsState,
   onVoiceAction,
@@ -49,6 +51,7 @@ type AppSettings = {
   textSize: 'Standard' | 'Large'
   faceConsent: boolean
   cloudSceneConsent: boolean
+  ownerVoiceKeyword?: string
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -61,6 +64,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   textSize: 'Large',
   faceConsent: false,
   cloudSceneConsent: false,
+  ownerVoiceKeyword: '',
 }
 
 const LANGUAGE_OPTIONS = [
@@ -123,6 +127,7 @@ let activeUtterance: SpeechSynthesisUtterance | null = null
 let speakTimer = 0
 let ttsSafetyTimer = 0
 let speechUnlocked = false
+let lastTtsEndAt = 0
 let lastSpokenAnnouncement: { text: string; fallback?: string } = { text: '' }
 
 type VoiceAssistantSnapshot = {
@@ -155,6 +160,14 @@ function publishVoiceSnapshot(patch: Partial<VoiceAssistantSnapshot>) {
 
 function sendVoiceControl(action: 'wake' | 'toggle' | 'help') {
   window.dispatchEvent(new CustomEvent<{ action: 'wake' | 'toggle' | 'help' }>(VOICE_CONTROL_EVENT, { detail: { action } }))
+}
+
+function resolveUserDisplayName(fallback?: string): string {
+  const stored = (localStorage.getItem('smartVisionName') || '').trim()
+  if (stored) return stored
+  const email = (localStorage.getItem('smartVisionEmail') || '').trim()
+  if (email.includes('@')) return email.split('@')[0]
+  return (fallback || '').trim() || 'there'
 }
 
 function grantFaceConsentSetting() {
@@ -209,8 +222,10 @@ function speak(text: string, fallbackText?: string, onDone?: () => void) {
 
   window.clearTimeout(speakTimer)
   window.clearTimeout(ttsSafetyTimer)
+  emitTtsState(true)
   const finish = () => {
     window.clearTimeout(ttsSafetyTimer)
+    lastTtsEndAt = Date.now()
     emitTtsState(false)
     onDone?.()
   }
@@ -447,8 +462,12 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
     }, ms)
   }
 
-  const executeIntent = (transcript: string) => {
-    const intent = parseVoiceCommand(transcript, awakeRef.current)
+  const executeIntent = async (transcript: string) => {
+    if (Date.now() - lastTtsEndAt < 750 || isTtsEcho(transcript, lastSpokenAnnouncement.text)) {
+      return
+    }
+    const ownerKeyword = (loadSettings().ownerVoiceKeyword || '').trim()
+    const intent = parseVoiceCommand(transcript, awakeRef.current, ownerKeyword)
     if (intent.type === 'ignore') return
 
     publishVoiceSnapshot({ lastHeard: transcript })
@@ -458,9 +477,30 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
 
     if (intent.type === 'wake') {
       openAwakeWindow(12000)
-      const prompt = 'I am listening. Say object, currency, text, face, navigation, or enroll name.'
-      publishVoiceSnapshot({ status: 'Say object, currency, text, face, navigation, or enroll name' })
+      const prompt = 'I am listening. Say go to object, currency, text, face, navigation, enroll name, or ask Gemini.'
+      publishVoiceSnapshot({ status: 'Say go to object, currency, text, face, navigation, or ask Gemini' })
       speak(prompt)
+      return
+    }
+
+    if (intent.type === 'gemini-ask') {
+      publishVoiceSnapshot({ status: `Searching Gemini: "${intent.query}"` })
+      const inRecognitionScreen = pathnameRef.current.startsWith('/scan') || pathnameRef.current === '/navigation'
+      if (inRecognitionScreen) {
+        dispatchVoiceAction({ action: 'gemini-ask', query: intent.query })
+      } else {
+        try {
+          const lang = loadSettings().language || 'en'
+          const res = await apiAskGemini(intent.query, 'general', lang, null)
+          const ans = res.voice_response || res.data?.answer || 'No answer returned from Gemini.'
+          publishVoiceSnapshot({ status: ans })
+          speak(ans, res.speech_fallback)
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Unable to ask Gemini right now.'
+          publishVoiceSnapshot({ status: msg })
+          speak(msg)
+        }
+      }
       return
     }
 
@@ -537,8 +577,10 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
         for (let i = startIndex; i < event.results.length; i += 1) {
           const item = event.results[i]
           if (item && item.isFinal === false) continue
+          const conf = item?.[0]?.confidence
+          if (typeof conf === 'number' && conf > 0 && conf < 0.45) continue
           const transcript = item?.[0]?.transcript?.trim()
-          if (transcript) executeIntent(transcript)
+          if (transcript) void executeIntent(transcript)
         }
       }
       recognition.onerror = err => {
@@ -586,7 +628,7 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
         stopRecognizer()
       } else if (enabledRef.current && !micLockedRef.current) {
         window.clearTimeout(restartTimerRef.current)
-        restartTimerRef.current = window.setTimeout(startRecognizer, 350)
+        restartTimerRef.current = window.setTimeout(startRecognizer, 550)
       }
     })
 
@@ -596,7 +638,7 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
         stopRecognizer()
       } else if (enabledRef.current && !ttsSpeakingRef.current) {
         window.clearTimeout(restartTimerRef.current)
-        restartTimerRef.current = window.setTimeout(startRecognizer, 350)
+        restartTimerRef.current = window.setTimeout(startRecognizer, 550)
       }
     })
 
@@ -625,11 +667,25 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
     }
     window.addEventListener(VOICE_CONTROL_EVENT, handleControl)
 
+    const greetUser = (who: string) => {
+      openAwakeWindow(9000)
+      const msg = `Hi ${who}, welcome! What can I do for you?`
+      publishVoiceSnapshot({ status: msg })
+      speak(msg)
+    }
+
+    const pendingName = sessionStorage.getItem('smartVisionPendingGreeting')
+    if (pendingName) {
+      sessionStorage.removeItem('smartVisionPendingGreeting')
+      sessionStorage.setItem('smartVisionWelcomed', '1')
+      window.setTimeout(() => greetUser(pendingName), 150)
+    }
+
     const onFirstGesture = () => {
       unlockSpeech()
       if (!sessionStorage.getItem('smartVisionWelcomed')) {
         sessionStorage.setItem('smartVisionWelcomed', '1')
-        speak('AI Smart Vision ready. Say Hey Vision open face, currency, object, text, or navigation.')
+        greetUser(resolveUserDisplayName())
       }
       if (enabledRef.current && !recognitionRef.current && !ttsSpeakingRef.current && !micLockedRef.current) {
         startRecognizer()
@@ -737,10 +793,17 @@ function AuthPage({ registerMode = false }: { registerMode?: boolean }) {
     setBusy(true)
     setError('')
     setNotice('')
+    unlockSpeech()
     try {
-      if (registerMode) await register(email, password, name)
-      else await login(email, password)
-      navigate('/onboarding')
+      if (registerMode) {
+        await register(email, password, name)
+        sessionStorage.setItem('smartVisionPendingGreeting', resolveUserDisplayName(name))
+        navigate('/onboarding')
+      } else {
+        await login(email, password)
+        sessionStorage.setItem('smartVisionPendingGreeting', resolveUserDisplayName(email.split('@')[0]))
+        navigate('/home')
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Authentication failed.'
       setError(msg)
@@ -985,12 +1048,163 @@ function CameraPreview({
   )
 }
 
+function GeminiChatPanel({ context }: { context: string }) {
+  const [question, setQuestion] = useState('')
+  const [answer, setAnswer] = useState('')
+  const [answerFallback, setAnswerFallback] = useState('')
+  const [lastAsked, setLastAsked] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [listening, setListening] = useState(false)
+  const [error, setError] = useState('')
+  const recRef = useRef<SpeechRecognitionLike | null>(null)
+
+  useEffect(() => () => {
+    recRef.current?.abort?.()
+    recRef.current = null
+    emitMicLock(false)
+  }, [])
+
+  const askGemini = async (rawQuery = question) => {
+    const clean = rawQuery.trim()
+    if (!clean || busy) return
+    unlockSpeech()
+    setError('')
+    setBusy(true)
+    setLastAsked(clean)
+    try {
+      let frame: Blob | null = null
+      try {
+        frame = await captureVisibleFrame(undefined, 800)
+      } catch {
+        frame = null
+      }
+      const lang = loadSettings().language || 'en'
+      const res = await apiAskGemini(clean, context, lang, frame)
+      if (!res.success) throw new Error(apiErrorMessage(res, 'Gemini could not answer right now.'))
+      const text = res.voice_response || res.data?.answer || 'No response from Gemini.'
+      setAnswer(text)
+      setAnswerFallback(res.speech_fallback || '')
+      setQuestion('')
+      speak(text, res.speech_fallback)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach Gemini right now.'
+      setError(msg)
+      speak(msg)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  useEffect(() => onVoiceAction(detail => {
+    if (detail.action === 'gemini-ask' && detail.query) {
+      setQuestion(detail.query)
+      void askGemini(detail.query)
+    }
+  }))
+
+  const toggleVoiceAsk = () => {
+    if (listening) {
+      recRef.current?.stop()
+      recRef.current = null
+      emitMicLock(false)
+      setListening(false)
+      return
+    }
+    const SpeechRec = getSpeechRecognitionCtor()
+    if (!SpeechRec) {
+      setError('Voice input is unavailable in this browser. Type your question instead.')
+      return
+    }
+    unlockSpeech()
+    emitMicLock(true)
+    setListening(true)
+    setError('')
+    try {
+      const rec = new SpeechRec()
+      recRef.current = rec
+      rec.lang = 'en-IN'
+      rec.onresult = event => {
+        const transcript = event.results[0]?.[0]?.transcript?.trim() || ''
+        recRef.current = null
+        setListening(false)
+        emitMicLock(false)
+        if (!transcript) return
+        setQuestion(transcript)
+        void askGemini(transcript)
+      }
+      rec.onerror = () => {
+        recRef.current = null
+        setListening(false)
+        emitMicLock(false)
+        setError('Could not hear your question. Try again or type below.')
+      }
+      rec.onend = () => {
+        recRef.current = null
+        setListening(false)
+        emitMicLock(false)
+      }
+      rec.start()
+    } catch {
+      recRef.current = null
+      setListening(false)
+      emitMicLock(false)
+    }
+  }
+
+  return (
+    <GlassCard className="gemini-chat-card">
+      <div className="gemini-chat-head">
+        <span><Sparkles size={14} /> GEMINI AI CHAT ({context.toUpperCase()})</span>
+        {answer && (
+          <button type="button" className="speak-icon-btn" onClick={() => { unlockSpeech(); speak(answer, answerFallback) }} aria-label="Speak Gemini answer">
+            <Volume2 size={16} />
+          </button>
+        )}
+      </div>
+      {error && <div className="warning-banner">{error}</div>}
+      {answer && (
+        <div className="gemini-chat-answer" aria-live="polite">
+          {lastAsked && <small>You: {lastAsked}</small>}
+          <p>{answer}</p>
+        </div>
+      )}
+      <div className="gemini-chat-row">
+        <button
+          type="button"
+          className={`gemini-mic-btn ${listening ? 'active' : ''}`}
+          onClick={toggleVoiceAsk}
+          aria-pressed={listening}
+          aria-label="Ask Gemini by voice"
+        >
+          {listening ? <MicOff size={18} /> : <Mic size={18} />}
+        </button>
+        <input
+          value={question}
+          onChange={e => setQuestion(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && void askGemini()}
+          placeholder="Ask Gemini or say Hey Vision search..."
+          aria-label="Ask Gemini question"
+        />
+        <button
+          type="button"
+          className="gemini-send-btn"
+          disabled={busy || !question.trim()}
+          onClick={() => { void askGemini() }}
+          aria-label="Send Gemini question"
+        >
+          {busy ? '...' : <ChevronRight size={18} />}
+        </button>
+      </div>
+    </GlassCard>
+  )
+}
+
 function CurrencyScanner({ compact = false }: { compact?: boolean }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const [camera, setCamera] = useState(() => !compact && searchParams.get('autostart') === '1')
   const [video, setVideo] = useState<HTMLVideoElement | null>(null)
   const [orb, setOrb] = useState<OrbState>('idle')
-  const [result, setResult] = useState<{ denomination: number | null; status: string; confidence: number | null; voice: string; fallback?: string } | null>(null)
+  const [result, setResult] = useState<{ denomination: number | null; currency?: string; currency_name?: string; country?: string | null; status: string; confidence: number | null; voice: string; fallback?: string } | null>(null)
   const [error, setError] = useState('')
   const lastSpoken = useRef('')
   const stopCamera = () => {
@@ -1034,7 +1248,7 @@ function CurrencyScanner({ compact = false }: { compact?: boolean }) {
         setOrb('processing')
         const image = await captureVisibleFrame(video, 800)
         const lang = encodeURIComponent(loadSettings().language || 'en')
-        const response = await apiUpload<{ denomination: number | null; status: string; confidence: number | null }>(
+        const response = await apiUpload<{ denomination: number | null; currency?: string; currency_name?: string; country?: string | null; status: string; confidence: number | null }>(
           `/api/vision/currency-detection?lang=${lang}`,
           image,
         )
@@ -1047,7 +1261,7 @@ function CurrencyScanner({ compact = false }: { compact?: boolean }) {
         setResult({ ...data, voice, fallback })
         setError(data.denomination && response.history_id === '' ? 'Cloud history is unavailable; this result remains on this device only.' : '')
         setOrb(data.denomination ? 'success' : 'idle')
-        const key = `${data.status}:${data.denomination ?? 'none'}`
+        const key = `${data.status}:${data.currency || 'INR'}:${data.denomination ?? 'none'}`
         if (lastSpoken.current !== key) {
           lastSpoken.current = key
           speak(voice, fallback)
@@ -1071,19 +1285,21 @@ function CurrencyScanner({ compact = false }: { compact?: boolean }) {
   }, [camera, video])
   return (
     <div className={compact ? 'currency-page compact' : 'currency-page'}>
-      {!compact && <><span className="eyebrow">LIVE CURRENCY RECOGNITION</span><p className="page-lead">Show one Indian banknote to the camera. The detected denomination will be spoken aloud.</p></>}
+      {!compact && <><span className="eyebrow">LIVE CURRENCY RECOGNITION</span><p className="page-lead">Show Indian or international money to the camera. The amount, currency, and country will be spoken aloud.</p></>}
       <div className="scanner-toolbar"><span className="toolbar-status">{camera && <i className="live-dot" />}{camera ? 'Live currency scan running' : 'Camera is off'}</span></div>
       <CameraPreview active={camera} label="Live currency detection camera" className="compact-preview" onVideoReady={setVideo} onCameraError={message => { setError(message); setVideo(null); setCamera(false) }} />
       {error && <div className="warning-banner">{error}</div>}
       <GlassCard className="live-result">
         <VisionOrb state={orb} small />
-        <div aria-live="polite"><span>DETECTED CURRENCY</span><strong>{result?.denomination ? `₹${result.denomination}` : (result?.status === 'Not Money' || result?.status === 'Unknown Currency') ? 'Not money' : 'Waiting for a banknote'}</strong>
-          <small>{result ? result.voice : 'Tap Start Live Scan below to identify and hear the banknote.'}</small>
+        <div aria-live="polite"><span>DETECTED CURRENCY</span><strong>{result?.denomination ? ((result.currency && result.currency !== 'INR') ? `${result.denomination} ${result.currency}` : `₹${result.denomination}`) : (result?.status === 'Not Money' || result?.status === 'Unknown Currency') ? 'Not money' : 'Waiting for currency'}</strong>
+          <small>{result ? result.voice : 'Tap Start Live Scan below to identify any banknote or coin.'}</small>
+          {result?.denomination && (result.currency_name || result.country) && <small>{[result.currency_name, result.country].filter(Boolean).join(' · ')}</small>}
           {result?.confidence !== null && result?.confidence !== undefined && <small>Confidence: {Math.round(result.confidence * 100)}%</small>}
         </div>
         {result && <button className="speak-icon-btn" onClick={() => { unlockSpeech(); speak(result.voice, result.fallback) }} aria-label="Speak currency result"><Volume2 size={18} /></button>}
       </GlassCard>
       <button className={`primary-button full thumb-cta ${camera ? 'danger-button' : ''}`} aria-pressed={camera} onClick={() => { unlockSpeech(); if (camera) { stopCamera() } else { setError(''); setResult(null); setCamera(true) } }}>{camera ? <><Square /> Stop Scan</> : <><ScanLine /> Start Live Scan</>}</button>
+      {!compact && <GeminiChatPanel context="currency recognition" />}
     </div>
   )
 }
@@ -1112,11 +1328,11 @@ function ObjectScanner({ compact = false }: { compact?: boolean }) {
   const [scanning, setScanning] = useState(() => !compact && searchParams.get('autostart') === '1')
   const [video, setVideo] = useState<HTMLVideoElement | null>(null)
   const [orb, setOrb] = useState<OrbState>('idle')
-  const [detections, setDetections] = useState<Array<{ name: string; position: string; confidence: number; box: number[]; width_px?: number; height_px?: number }>>([])
+  const [detections, setDetections] = useState<Array<{ name: string; position: string; confidence: number; box: number[]; width_px?: number; height_px?: number; coverage_pct?: number; screen_text?: string }>>([])
   const [hasAnalyzed, setHasAnalyzed] = useState(false)
   const [sceneDescription, setSceneDescription] = useState('')
   const [sceneFallback, setSceneFallback] = useState('')
-  const [enhanced, setEnhanced] = useState(() => loadSettings().cloudSceneConsent)
+  const [enhanced, setEnhanced] = useState(() => (!compact && searchParams.get('autostart') === '1') || loadSettings().cloudSceneConsent)
   const [error, setError] = useState('')
   const lastSpoken = useRef('')
   useEffect(() => {
@@ -1129,6 +1345,7 @@ function ObjectScanner({ compact = false }: { compact?: boolean }) {
       setSceneDescription('')
       setSceneFallback('')
       lastSpoken.current = ''
+      setEnhanced(true)
       setCamera(true)
       setScanning(true)
       const next = new URLSearchParams(searchParams)
@@ -1182,9 +1399,9 @@ function ObjectScanner({ compact = false }: { compact?: boolean }) {
         const image = await captureVisibleFrame(video, 800)
         const lang = encodeURIComponent(loadSettings().language || 'en')
         const response = await apiUpload<{
-          objects?: Array<{ name: string; position: string; confidence: number; box: number[]; width_px?: number; height_px?: number }>
+          objects?: Array<{ name: string; position: string; confidence: number; box: number[]; width_px?: number; height_px?: number; coverage_pct?: number; screen_text?: string }>
           description?: string | null
-        } | Array<{ name: string; position: string; confidence: number; box: number[]; width_px?: number; height_px?: number }>>(
+        } | Array<{ name: string; position: string; confidence: number; box: number[]; width_px?: number; height_px?: number; coverage_pct?: number; screen_text?: string }>>(
           `/api/vision/object-detection?enhanced=${enhanced}&lang=${lang}`,
           image,
         )
@@ -1249,11 +1466,12 @@ function ObjectScanner({ compact = false }: { compact?: boolean }) {
         )}
         {detections.length ? detections.slice(0, 8).map((item, index) => (
           <div className="object-result" key={`${item.name}-${index}`}>
-            <strong>{item.name}</strong><span>{item.position}</span><small>{Math.round(item.confidence * 100)}% confidence{item.width_px && item.height_px ? ` · Image size ${item.width_px} × ${item.height_px} px` : ''}</small>
+            <strong>{item.name}</strong><span>{item.position}</span><small>{Math.round(item.confidence * 100)}% confidence{item.width_px && item.height_px ? ` · Image size ${item.width_px} × ${item.height_px} px` : ''}{item.coverage_pct ? ` · ${item.coverage_pct}% of view` : ''}{item.screen_text ? ` · Content: ${item.screen_text}` : ''}</small>
           </div>
         )) : <p>{scanning ? hasAnalyzed ? 'No objects were detected in the latest processed frame.' : 'Analyzing the camera image…' : 'Detected objects and their positions will appear here.'}</p>}
       </div>
       <p className="measurement-note">Pixel dimensions describe the image region, not real-world size. Physical measurement requires a known-size reference and camera calibration.</p>
+      {!compact && <GeminiChatPanel context="object recognition" />}
     </div>
   )
 }
@@ -1365,6 +1583,7 @@ function TextPage() {
         <p aria-live="polite">{text || 'Start the camera and tap Read Text to scan documents, signs, or labels.'}</p>
         {text && <div className="audio-controls"><button onClick={() => { unlockSpeech(); speak(spokenVoice || text, spokenFallback || text) }}><Volume2 /> Read Aloud</button><button onClick={() => window.speechSynthesis?.pause()}><Pause /> Pause</button><button onClick={() => window.speechSynthesis?.resume()}><Play /> Resume</button><button onClick={() => { void copy() }}>{copied ? <Check /> : <Copy />} {copied ? 'Copied' : 'Copy'}</button></div>}
       </GlassCard>
+      <GeminiChatPanel context="text reading" />
     </AppLayout>
   )
 }
@@ -1380,6 +1599,9 @@ function FacePage() {
   const [recognized, setRecognized] = useState(false)
   const [contact, setContact] = useState('')
   const [identity, setIdentity] = useState('')
+  const [expression, setExpression] = useState('')
+  const [bodyAction, setBodyAction] = useState('')
+  const [actionGuidance, setActionGuidance] = useState('')
   const [faceVoice, setFaceVoice] = useState('')
   const [faceFallback, setFaceFallback] = useState('')
   const [error, setError] = useState('')
@@ -1414,29 +1636,37 @@ function FacePage() {
     setBusy(true)
     try {
       const file = await captureVisibleFrame(targetVideo || video || undefined)
-      const response = await apiUpload<{ identity: string; status: string }>(
+      const response = await apiUpload<{ identity: string; status: string; expression?: string; body_action?: string; action_guidance?: string }>(
         '/api/vision/face-recognition',
         file,
         { consent_confirmed: true, lang: loadSettings().language || 'en' },
       )
       if (!response.success) throw new Error(apiErrorMessage(response, 'Face recognition failed.'))
+      const statusVal = response.data?.status || ''
       const name = response.data?.identity || 'Unknown Person'
-      const isKnown = response.data?.status === 'Known Person'
-      const spoken = response.voice_response || name
-      setIdentity(name)
+      const expr = (response.data?.expression || '').trim()
+      const bAction = (response.data?.body_action || '').trim()
+      const actionHint = (response.data?.action_guidance || '').trim()
+      const isKnown = statusVal === 'Known Person'
+      const isNoFace = statusVal === 'No Face'
+      const spoken = response.voice_response || (isNoFace ? 'No face detected. Check again.' : name)
+      setIdentity(isNoFace ? 'No Face Detected' : name)
+      setExpression(isNoFace ? '' : expr)
+      setBodyAction(isNoFace ? '' : bAction)
+      setActionGuidance(isNoFace ? '' : actionHint)
       setFaceVoice(spoken)
       setFaceFallback(response.speech_fallback || '')
       setRecognized(isKnown)
-      const key = `${isKnown ? 'known' : 'unknown'}:${name}`
+      const key = `${isKnown ? 'known' : isNoFace ? 'noface' : 'unknown'}:${name}:${expr}:${bAction}`
       if (!quietUnknown || lastSpokenRef.current !== key) {
         lastSpokenRef.current = key
-        saveHistory('Face', name, response.history_id || undefined)
-        const promptHint = !isKnown
+        if (!isNoFace) saveHistory('Face', expr && expr !== 'neutral' ? `${name} (${expr})` : name, response.history_id || undefined)
+        const promptHint = (!isKnown && !isNoFace)
           ? `${spoken} Say Hey Vision enroll followed by their name to save them.`
           : spoken
-        speak(promptHint, !isKnown ? `${response.speech_fallback || spoken} Say Hey Vision enroll followed by their name.` : response.speech_fallback)
+        speak(promptHint, (!isKnown && !isNoFace) ? `${response.speech_fallback || spoken} Say Hey Vision enroll followed by their name.` : response.speech_fallback)
       }
-      if (response.history_id === '') setError('Cloud history is unavailable; this result remains on this device only.')
+      if (!isNoFace && response.history_id === '') setError('Cloud history is unavailable; this result remains on this device only.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Face recognition failed.')
     } finally {
@@ -1713,6 +1943,7 @@ function FacePage() {
       <GlassCard className="face-result">
         <div aria-live="polite">
           <strong>{recognized ? identity : identity || 'No recognized contact yet'}</strong>
+          {(expression || bodyAction) && <small className="face-expression">{[expression ? `Face: ${expression}` : '', bodyAction ? `Action: ${bodyAction}` : '', actionGuidance].filter(Boolean).join(' · ')}</small>}
           <small>{faceVoice || (recognized ? 'Matched against your enrolled contacts' : identity === 'Unknown Person' ? 'Not in your enrolled contacts yet — say "Hey Vision enroll [name]" or tap Enroll by Voice.' : 'Recognition results are based on your saved face profiles.')}</small>
         </div>
         {faceVoice && <button className="speak-icon-btn" onClick={() => { unlockSpeech(); speak(faceVoice, faceFallback) }} aria-label="Speak face result"><Volume2 size={18} /></button>}
@@ -1733,6 +1964,7 @@ function FacePage() {
         <div className="add-contact"><input ref={enrollInputRef} value={contact} onChange={e => setContact(e.target.value)} onKeyDown={e => e.key === 'Enter' && void enroll()} placeholder="Person's name (type or say Enroll by Voice)" aria-label="Person's name" /><button onClick={() => { void enroll() }} disabled={busy}>{busy ? 'Saving...' : 'Enroll'}</button></div>
         <label className="consent-check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> I confirm this person has agreed to face enrollment (Voice Enroll confirms verbally).</label>
       </GlassCard>
+      <GeminiChatPanel context="face recognition" />
     </AppLayout>
   )
 }
@@ -1747,6 +1979,8 @@ function NavigationPage() {
   const [details, setDetails] = useState<{ left_obstacles: number; center_obstacles: number; right_obstacles: number } | null>(null)
   const [error, setError] = useState('')
   const lastSpoken = useRef('')
+  const lastSpokenAt = useRef(0)
+  const frameTick = useRef(0)
   useEffect(() => {
     if (searchParams.get('autostart') !== '1') return
     const timer = window.setTimeout(() => {
@@ -1803,10 +2037,13 @@ function NavigationPage() {
     let timeout = 0
     const analyze = async () => {
       try {
-        const image = await captureVisibleFrame(video, 800)
+        const tick = frameTick.current
+        frameTick.current += 1
+        const image = await captureVisibleFrame(video, 512)
         const lang = encodeURIComponent(loadSettings().language || 'en')
+        const detail = tick % 3 === 0 ? 1 : 0
         const response = await apiUpload<{ direction: string; guidance: string; left_obstacles: number; center_obstacles: number; right_obstacles: number }>(
-          `/api/vision/navigation?lang=${lang}`,
+          `/api/vision/navigation?lang=${lang}&detail=${detail}`,
           image,
         )
         if (cancelled) return
@@ -1816,8 +2053,12 @@ function NavigationPage() {
         setDirection(guidance)
         setNavFallback(fallback)
         setDetails(response.data)
-        if (guidance !== lastSpoken.current) {
+        const now = Date.now()
+        const centerBlocked = (response.data.center_obstacles || 0) > 0
+        if (centerBlocked) navigator.vibrate?.([140, 70, 140])
+        if (guidance !== lastSpoken.current || (centerBlocked && now - lastSpokenAt.current > 4000)) {
           lastSpoken.current = guidance
+          lastSpokenAt.current = now
           speak(guidance, fallback)
           saveHistory('Navigation', guidance, response.history_id || undefined)
         }
@@ -1830,7 +2071,7 @@ function NavigationPage() {
           setVideo(null)
         }
       }
-      if (!cancelled) timeout = window.setTimeout(analyze, 2500)
+      if (!cancelled) timeout = window.setTimeout(analyze, 600)
     }
     void analyze()
     return () => {
@@ -1849,6 +2090,7 @@ function NavigationPage() {
         {details && <div className="navigation-counts"><span>Left: {details.left_obstacles}</span><span>Ahead: {details.center_obstacles}</span><span>Right: {details.right_obstacles}</span></div>}
       </GlassCard>
       <button className={`primary-button full thumb-cta ${active ? 'danger-button' : ''}`} aria-pressed={active} onClick={toggle}>{active ? <Square /> : <Compass />}{active ? 'Stop Live Guidance' : 'Start Live Guidance'}</button>
+      <GeminiChatPanel context="navigation assistance" />
     </AppLayout>
   )
 }
@@ -2210,6 +2452,17 @@ function SettingsPage() {
         <SettingRange label="Speech volume" value={settings.volume} onChange={v => update('volume', v)} />
         <SettingRange label="Speech speed" value={settings.speed} onChange={v => update('speed', v)} />
         <SettingSelect label="Language" value={settings.language} options={LANGUAGE_OPTIONS.map(opt => ({ label: opt.label, value: opt.value }))} onChange={v => update('language', v)} />
+        <div className="server-config">
+          <label htmlFor="owner-voice-key">My Voice Lock Word (optional — e.g. say &quot;Hey Vision Prasad ...&quot;)</label>
+          <input
+            id="owner-voice-key"
+            className="owner-voice-input"
+            value={settings.ownerVoiceKeyword || ''}
+            onChange={e => update('ownerVoiceKeyword', e.target.value)}
+            placeholder="Optional personal word (leave blank for Hey Vision)"
+            aria-label="Personal voice wake keyword"
+          />
+        </div>
       </SettingSection>
       <SettingSection title="ACCESSIBILITY">
         <SettingToggle label="High contrast mode" checked={settings.contrast} onChange={v => update('contrast', v)} />

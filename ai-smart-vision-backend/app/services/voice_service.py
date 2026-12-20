@@ -44,12 +44,21 @@ _TEXT_PREFIX = {
 }
 
 _CURRENCY_NOT_MONEY = {
-    "en": "Not money. No Indian currency note was detected.",
-    "te": "ఇది డబ్బు కాదు. భారతీయ కరెన్సీ నోటు గుర్తించబడలేదు.",
-    "hi": "यह पैसे नहीं हैं। कोई भारतीय मुद्रा नोट नहीं मिला।",
-    "ml": "ഇത് പണമല്ല. ഇന്ത്യൻ കറൻസി നോട്ടൊന്നും കണ്ടെത്തിയില്ല.",
-    "ta": "இது பணம் அல்ல. இந்திய ரூபாய் நோட்டு எதுவும் கண்டறியப்படவில்லை.",
-    "kn": "ಇದು ಹಣವಲ್ಲ. ಯಾವುದೇ ಭಾರತೀಯ ನೋಟು ಕಂಡುಬಂದಿಲ್ಲ.",
+    "en": "Not money. No currency note was detected.",
+    "te": "ఇది డబ్బు కాదు. కరెన్సీ నోటు గుర్తించబడలేదు.",
+    "hi": "यह पैसे नहीं हैं। कोई मुद्रा नोट नहीं मिला।",
+    "ml": "ഇത് പണമല്ല. കറൻസി നോട്ടൊന്നും കണ്ടെത്തിയില്ല.",
+    "ta": "இது பணம் அல்ல. ரூபாய் நோட்டு எதுவும் கண்டறியப்படவில்லை.",
+    "kn": "ಇದು ಹಣವಲ್ಲ. ಯಾವುದೇ ನೋಟು ಕಂಡುಬಂದಿಲ್ಲ.",
+}
+
+_FACE_NO_FACE = {
+    "en": "No face detected. Check again.",
+    "te": "ముఖం గుర్తించబడలేదు. దయచేసి మళ్ళీ తనిఖీ చేయండి.",
+    "hi": "कोई चेहरा दिखाई नहीं दिया। कृपया फिर से जांचें।",
+    "ml": "മുഖം കണ്ടെത്താനായില്ല. ദയവായി വീണ്ടും പരിശോധിക്കുക.",
+    "ta": "முகம் கண்டறியப்படவில்லை. மீண்டும் சரிபார்க்கவும்.",
+    "kn": "ಮುಖ ಕಂಡುಬಂದಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪರಿಶೀಲಿಸಿ.",
 }
 
 _CURRENCY_DETECTED = {
@@ -163,35 +172,71 @@ class VoiceService:
             position = item["position"]
             location = positions.get(position, positions["Center"])
             name = item["name"]
+            width = item.get("width_px")
+            height = item.get("height_px")
+            coverage = item.get("coverage_pct")
+            screen_text = str(item.get("screen_text") or "").strip()
+            clothing = str(item.get("clothing") or "").strip()
             if self.language == "en":
                 article = "an" if name[:1].lower() in "aeiou" else "a"
-                width = item.get("width_px")
-                height = item.get("height_px")
-                dimensions = f", about {width} by {height} pixels in the image" if width is not None and height is not None else ""
-                parts.append(f"{article} {name} is {location}{dimensions}")
+                wear_note = f", wearing {clothing}" if clothing else ""
+                dimensions = ""
+                if width is not None and height is not None:
+                    cov = f", covering {coverage}% of view" if coverage is not None else ""
+                    dimensions = f", measuring {width} by {height} pixels in the image{cov}"
+                screen_note = f". Content visible: {screen_text}" if screen_text else ""
+                parts.append(f"{article} {name} is {location}{wear_note}{dimensions}{screen_note}")
             elif self.language == "te":
-                parts.append(f"{location} {name} ఉంది")
+                size_note = f" ({width}×{height} px)" if width is not None and height is not None else ""
+                txt_note = f". స్క్రీన్ సమాచారం: {screen_text}" if screen_text else ""
+                parts.append(f"{location} {name}{size_note} ఉంది{txt_note}")
             elif self.language == "hi":
-                parts.append(f"{location} {name} है")
+                size_note = f" ({width}×{height} px)" if width is not None and height is not None else ""
+                txt_note = f". स्क्रीन पर लिखा है: {screen_text}" if screen_text else ""
+                parts.append(f"{location} {name}{size_note} है{txt_note}")
             elif self.language == "ml":
-                parts.append(f"{location} {name} ഉണ്ട്")
+                size_note = f" ({width}×{height} px)" if width is not None and height is not None else ""
+                txt_note = f". സ്ക്രീനിൽ കാണുന്നത്: {screen_text}" if screen_text else ""
+                parts.append(f"{location} {name}{size_note} ഉണ്ട്{txt_note}")
             elif self.language == "ta":
-                parts.append(f"{location} {name} உள்ளது")
+                size_note = f" ({width}×{height} px)" if width is not None and height is not None else ""
+                txt_note = f". திரையில் உள்ளது: {screen_text}" if screen_text else ""
+                parts.append(f"{location} {name}{size_note} உள்ளது{txt_note}")
             elif self.language == "kn":
-                parts.append(f"{location} {name} ಇದೆ")
+                size_note = f" ({width}×{height} px)" if width is not None and height is not None else ""
+                txt_note = f". ಪರದೆಯ ಮೇಲಿರುವುದು: {screen_text}" if screen_text else ""
+                parts.append(f"{location} {name}{size_note} ಇದೆ{txt_note}")
         joined = ". ".join(parts) + "."
         return joined[0].upper() + joined[1:] if self.language == "en" else joined
 
-    def currency_description(self, denomination: int | None) -> str:
+    def currency_description(
+        self,
+        denomination: int | float | None,
+        currency_code: str = "INR",
+        currency_name: str | None = None,
+        country: str | None = None,
+    ) -> str:
         if denomination is None:
             return _CURRENCY_NOT_MONEY.get(self.language, _CURRENCY_NOT_MONEY["en"])
-        table = _CURRENCY_DETECTED.get(self.language, _CURRENCY_DETECTED["en"])
-        return table.get(denomination, _CURRENCY_DETECTED["en"].get(denomination, "Indian currency detected."))
+        code = (currency_code or "INR").upper()
+        if code == "INR":
+            table = _CURRENCY_DETECTED.get(self.language, _CURRENCY_DETECTED["en"])
+            if int(denomination) in table:
+                return table[int(denomination)]
+            return f"This is a {denomination} Indian rupee note."
+        cname = currency_name or code
+        country_part = f" from {country}" if country else ""
+        return f"This is {denomination} {cname}{country_part}."
 
-    def face_description(self, identity: str, status: str) -> str:
+    def face_description(self, identity: str, status: str, matched_names: list[str] | None = None) -> str:
+        if status == "No Face":
+            return _FACE_NO_FACE.get(self.language, _FACE_NO_FACE["en"])
         if status == "Known Person":
+            names = [n for n in (matched_names or []) if n]
+            if len(names) > 1 and self.language == "en":
+                return f"{', '.join(names[:-1])} and {names[-1]} are visible in front of you."
             template = _FACE_KNOWN.get(self.language, _FACE_KNOWN["en"])
-            return template.format(name=identity)
+            return template.format(name=names[0] if names else identity)
         return _FACE_UNKNOWN.get(self.language, _FACE_UNKNOWN["en"])
 
     def ocr_description(self, extracted_text: str) -> str:
