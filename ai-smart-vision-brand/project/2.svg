@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 1000">
+  <rect width="1500" height="1000" fill="#071426"/>
+  <defs>
+    <clipPath id="asv-pat-clip"><rect width="1500" height="1000"/></clipPath>
+    <g id="asv-pat-tile">
+      <path fill-rule="evenodd" fill="#20DDF5" fill-opacity="0.22" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+      <path fill="#FFFFFF" fill-opacity="0.16" d="M29 23.5C22.5 31.5 22.5 50.5 29 58.5L37 52C32.2 46.2 32.2 35.8 37 30Z"/>
+      <path fill="#FFFFFF" fill-opacity="0.16" d="M71 23.5C77.5 31.5 77.5 50.5 71 58.5L63 52C67.8 46.2 67.8 35.8 63 30Z"/>
+    </g>
+    <g id="asv-pat-hero">
+      <path fill-rule="evenodd" fill="#20DDF5" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+      <path fill="#FFFFFF" d="M29 23.5C22.5 31.5 22.5 50.5 29 58.5L37 52C32.2 46.2 32.2 35.8 37 30Z"/>
+      <path fill="#FFFFFF" d="M71 23.5C77.5 31.5 77.5 50.5 71 58.5L63 52C67.8 46.2 67.8 35.8 63 30Z"/>
+      <path fill-rule="evenodd" fill="#FFFFFF" d="M50 26A15 15 0 1 0 50 56A15 15 0 1 0 50 26ZM55 31A5 5 0 1 1 55 41A5 5 0 1 1 55 31Z"/>
+    </g>
+  </defs>
+  <g clip-path="url(#asv-pat-clip)">
+    <use href="#asv-pat-tile" transform="translate(80 90) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(390 90) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(700 90) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(1010 90) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(1320 90) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(-75 290) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(235 290) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(545 290) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(855 290) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(1165 290) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(80 490) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(390 490) scale(1.8)"/>
+    <use href="#asv-pat-hero" transform="translate(650 418) scale(2.0)"/>
+    <use href="#asv-pat-tile" transform="translate(1010 490) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(1320 490) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(-75 690) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(235 690) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(545 690) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(855 690) scale(1.8)"/>
+    <use href="#asv-pat-tile" transform="translate(1165 690) scale(1.8)"/>
+  </g>
+  <rect x="96" y="76" width="380" height="46" rx="23" fill="#071426" stroke="#20DDF5" stroke-opacity="0.45"/>
+  <text x="122" y="106" font-family="'DM Sans', system-ui, sans-serif" font-size="20" font-weight="700" letter-spacing="3" fill="#20DDF5">03 · ACOUSTIC MATRIX</text>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 82">
+  <path fill-rule="evenodd" fill="CURRENT_INK" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+  <path fill="CURRENT_INK" d="M29 23.5C22.5 31.5 22.5 50.5 29 58.5L37 52C32.2 46.2 32.2 35.8 37 30Z"/>
+  <path fill="CURRENT_INK" d="M71 23.5C77.5 31.5 77.5 50.5 71 58.5L63 52C67.8 46.2 67.8 35.8 63 30Z"/>
+  <path fill-rule="evenodd" fill="CURRENT_INK" d="M50 26A15 15 0 1 0 50 56A15 15 0 1 0 50 26ZM55 31A5 5 0 1 1 55 41A5 5 0 1 1 55 31Z"/>
+</svg>

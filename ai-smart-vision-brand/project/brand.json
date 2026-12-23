@@ -1,0 +1,41 @@
+{
+  "name": "AI Smart Vision",
+  "tag": "Acoustic Iris",
+  "summary": "Voice-wave brackets frame a crisp ocular pupil. One unified system connects spoken Hey Vision commands, real-time object measurement, and spatial guidance.",
+  "font": "DM Sans",
+  "headline": "See beyond limits.",
+  "weights": "Regular 400 · Bold 700",
+  "main": "#00A8C6",
+  "ink": "#071426",
+  "onLight": "#071426",
+  "onDark": "#FFFFFF",
+  "fontUrl": "",
+  "duration": 10,
+  "colors": {
+    "Signal Cyan": "#00A8C6",
+    "Deep Navy": "#071426",
+    "Electric Pulse": "#20DDF5",
+    "Pure White": "#FFFFFF"
+  },
+  "slides": {
+    "Signature": "0.svg",
+    "Contrast": "1.svg",
+    "Pattern": "2.svg",
+    "Palette": "3.svg",
+    "Typography": "4.svg",
+    "Application": "5.svg"
+  },
+  "stills": {
+    "Acoustic Iris": 0,
+    "Scanner Lock": 2.6,
+    "Voice Mobile UI": 5.2,
+    "Color Palette": 7.7,
+    "Loop Return": 9.3
+  },
+  "joins": [
+    1.8,
+    4.0,
+    6.8,
+    8.8
+  ]
+}

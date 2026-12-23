@@ -1,0 +1,4 @@
+interface:
+  display_name: "Brand Reel Studio"
+  short_description: "Design original identities, seamless motion and export hubs"
+  default_prompt: "Use $brand-reel-studio to show me distinct logo concepts first. Recommend one, let me select in chat, then automatically create the full HTML studio with original motion, six tailored slides and downloads. Use pure white for neutral light backgrounds and reversed white lettering while preserving the brand palette."

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 1000">
+  <rect width="1500" height="1000" fill="#FFFFFF"/>
+  <rect x="80" y="70" width="1340" height="860" rx="40" fill="#F1F5F9"/>
+  <text x="140" y="160" font-family="'DM Sans', system-ui, sans-serif" font-size="22" font-weight="700" letter-spacing="3" fill="#00A8C6">06 · PRODUCT APPLICATION</text>
+  <text x="140" y="340" font-family="'DM Sans', system-ui, sans-serif" font-size="72" font-weight="700" letter-spacing="-2" fill="#071426">Hands-free sight</text>
+  <text x="140" y="420" font-family="'DM Sans', system-ui, sans-serif" font-size="72" font-weight="700" letter-spacing="-2" fill="#00A8C6">on every frame.</text>
+  <text x="140" y="510" font-family="'DM Sans', system-ui, sans-serif" font-size="28" font-weight="400" fill="#475569">Live object bounding boxes, spatial percentages,</text>
+  <text x="140" y="550" font-family="'DM Sans', system-ui, sans-serif" font-size="28" font-weight="400" fill="#475569">and Hey Vision speech control inside one focus.</text>
+  <rect x="140" y="620" width="440" height="92" rx="22" fill="#071426"/>
+  <g transform="translate(172 644) scale(0.55)">
+    <path fill-rule="evenodd" fill="#20DDF5" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+    <path fill="#FFFFFF" d="M29 23.5C22.5 31.5 22.5 50.5 29 58.5L37 52C32.2 46.2 32.2 35.8 37 30Z"/>
+    <path fill="#FFFFFF" d="M71 23.5C77.5 31.5 77.5 50.5 71 58.5L63 52C67.8 46.2 67.8 35.8 63 30Z"/>
+  </g>
+  <text x="252" y="662" font-family="'DM Sans', system-ui, sans-serif" font-size="20" font-weight="700" fill="#20DDF5">HEY VISION ACTIVE</text>
+  <text x="252" y="692" font-family="'DM Sans', system-ui, sans-serif" font-size="20" font-weight="400" fill="#FFFFFF">"Laptop centered · 42% frame"</text>
+
+  <!-- Realistic Mobile Device Hardware Mockup -->
+  <g transform="translate(880 120)">
+    <rect x="-5" y="150" width="6" height="58" rx="3" fill="#334155"/>
+    <rect x="-5" y="224" width="6" height="58" rx="3" fill="#334155"/>
+    <rect x="409" y="190" width="6" height="84" rx="3" fill="#334155"/>
+    <rect width="410" height="760" rx="52" fill="#0F172A" stroke="#334155" stroke-width="5"/>
+    <rect x="16" y="16" width="378" height="728" rx="40" fill="#071426"/>
+    <rect x="150" y="30" width="110" height="26" rx="13" fill="#020617"/>
+    <circle cx="240" cy="43" r="6" fill="#0F213B"/>
+    <!-- Status bar -->
+    <text x="42" y="48" font-family="'DM Sans', system-ui, sans-serif" font-size="16" font-weight="700" fill="#FFFFFF">9:41</text>
+    <g transform="translate(310 34)" fill="#FFFFFF">
+      <rect x="0" y="8" width="4" height="6" rx="1"/>
+      <rect x="7" y="5" width="4" height="9" rx="1"/>
+      <rect x="14" y="2" width="4" height="12" rx="1"/>
+      <rect x="26" y="3" width="24" height="11" rx="3" fill="none" stroke="#FFFFFF" stroke-width="1.8"/>
+      <rect x="28" y="5" width="18" height="7" rx="1.5" fill="#20DDF5"/>
+    </g>
+    <!-- Header -->
+    <g transform="translate(34 86)">
+      <g transform="scale(0.32)">
+        <path fill-rule="evenodd" fill="#20DDF5" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+        <path fill="#FFFFFF" d="M29 23.5C22.5 31.5 22.5 50.5 29 58.5L37 52C32.2 46.2 32.2 35.8 37 30Z"/>
+        <path fill="#FFFFFF" d="M71 23.5C77.5 31.5 77.5 50.5 71 58.5L63 52C67.8 46.2 67.8 35.8 63 30Z"/>
+      </g>
+      <text x="44" y="21" font-family="'DM Sans', system-ui, sans-serif" font-size="20" font-weight="700" fill="#FFFFFF">Object Detection</text>
+      <rect x="278" y="0" width="64" height="28" rx="10" fill="#0F213B" stroke="#20DDF5" stroke-opacity="0.4"/>
+      <text x="297" y="19" font-family="'DM Sans', system-ui, sans-serif" font-size="14" font-weight="700" fill="#20DDF5">EN</text>
+    </g>
+    <!-- Live Camera Viewfinder -->
+    <rect x="34" y="138" width="342" height="320" rx="24" fill="#0B1C33" stroke="#1E3A5F" stroke-width="2"/>
+    <path d="M58 184V162H80M330 162H352V184M58 412V434H80M330 434H352V412" stroke="#20DDF5" stroke-width="4" stroke-linecap="round" fill="none"/>
+    <!-- Stylized Laptop target inside viewfinder -->
+    <rect x="115" y="220" width="180" height="114" rx="10" fill="#132D4E" stroke="#20DDF5" stroke-width="3"/>
+    <path d="M98 342H312L326 364H84Z" fill="#1E3A5F"/>
+    <rect x="132" y="236" width="146" height="82" rx="4" fill="#071426"/>
+    <rect x="144" y="252" width="76" height="10" rx="4" fill="#20DDF5"/>
+    <rect x="144" y="272" width="110" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.5"/>
+    <rect x="144" y="290" width="88" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.35"/>
+    <rect x="115" y="190" width="194" height="28" rx="8" fill="#20DDF5"/>
+    <text x="128" y="210" font-family="'DM Sans', system-ui, sans-serif" font-size="14" font-weight="700" fill="#071426">LAPTOP · 94% · CENTER</text>
+    <!-- Spoken Result Card -->
+    <rect x="34" y="476" width="342" height="114" rx="20" fill="#0F213B" stroke="#20DDF5" stroke-opacity="0.3"/>
+    <text x="54" y="506" font-family="'DM Sans', system-ui, sans-serif" font-size="13" font-weight="700" letter-spacing="1.4" fill="#20DDF5">LIVE DESCRIPTION</text>
+    <text x="54" y="538" font-family="'DM Sans', system-ui, sans-serif" font-size="19" font-weight="700" fill="#FFFFFF">Laptop ahead (42% frame)</text>
+    <text x="54" y="566" font-family="'DM Sans', system-ui, sans-serif" font-size="16" font-weight="400" fill="#94A3B8">Screen reads: AI Smart Vision</text>
+    <!-- Primary Thumb CTA -->
+    <rect x="34" y="608" width="342" height="58" rx="18" fill="#20DDF5"/>
+    <text x="134" y="644" font-family="'DM Sans', system-ui, sans-serif" font-size="20" font-weight="700" fill="#071426">Live Scan Active</text>
+    <!-- Home Indicator -->
+    <rect x="145" y="720" width="120" height="5" rx="2.5" fill="#475569"/>
+  </g>
+</svg>

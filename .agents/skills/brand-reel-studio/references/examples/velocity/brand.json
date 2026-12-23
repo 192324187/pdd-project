@@ -1,0 +1,43 @@
+{
+  "name": "Brand Reel Studio",
+  "tag": "Aperture",
+  "summary": "Three blades form an aperture. The same geometry frames the lettering, poster series and motion reel.",
+  "font": "DM Sans",
+  "headline": "From mark to motion.",
+  "weights": "Regular 400 \u00b7 Bold 700",
+  "main": "#563CF5",
+  "ink": "#FFFFFF",
+  "onLight": "#15161B",
+  "onDark": "#FFFFFF",
+  "fontUrl": "",
+  "duration": 9,
+  "colors": {
+    "Violet": "#563CF5",
+    "Ink": "#15161B",
+    "Lilac": "#CEC6FF",
+    "White": "#FFFFFF"
+  },
+  "slides": {
+    "Aperture": "0.svg",
+    "The mark": "1.svg",
+    "Color": "2.svg",
+    "Typography": "3.svg",
+    "Application": "4.svg",
+    "Identity board": "5.svg"
+  },
+  "stills": {
+    "Symbol": 0,
+    "Type": 2.95,
+    "Posters": 4.5,
+    "Print series": 5.8,
+    "Showcase": 7.6
+  },
+  "joins": [
+    0.42,
+    1.24,
+    2.78,
+    3.71,
+    4.64,
+    5.94
+  ]
+}

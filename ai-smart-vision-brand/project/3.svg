@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 1000">
+  <rect width="1500" height="1000" fill="#FFFFFF"/>
+  <text x="90" y="96" font-family="'DM Sans', system-ui, sans-serif" font-size="22" font-weight="700" letter-spacing="3" fill="#00A8C6">04 · COLOR PALETTE</text>
+  <g transform="translate(90 150)">
+    <rect width="640" height="360" rx="28" fill="#00A8C6"/>
+    <text x="44" y="256" font-family="'DM Sans', system-ui, sans-serif" font-size="44" font-weight="700" fill="#FFFFFF">Signal Cyan</text>
+    <text x="44" y="304" font-family="'DM Sans', system-ui, sans-serif" font-size="24" font-weight="400" fill="#FFFFFF">HEX #00A8C6 · RGB 0, 168, 198</text>
+    <g transform="translate(510 44) scale(0.85)" fill="#FFFFFF">
+      <path fill-rule="evenodd" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+      <path fill-rule="evenodd" d="M50 26A15 15 0 1 0 50 56A15 15 0 1 0 50 26ZM55 31A5 5 0 1 1 55 41A5 5 0 1 1 55 31Z"/>
+    </g>
+  </g>
+  <g transform="translate(770 150)">
+    <rect width="640" height="360" rx="28" fill="#071426"/>
+    <text x="44" y="256" font-family="'DM Sans', system-ui, sans-serif" font-size="44" font-weight="700" fill="#FFFFFF">Deep Navy</text>
+    <text x="44" y="304" font-family="'DM Sans', system-ui, sans-serif" font-size="24" font-weight="400" fill="#20DDF5">HEX #071426 · RGB 7, 20, 38</text>
+    <g transform="translate(510 44) scale(0.85)" fill="#20DDF5">
+      <path fill-rule="evenodd" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+      <path fill-rule="evenodd" d="M50 26A15 15 0 1 0 50 56A15 15 0 1 0 50 26ZM55 31A5 5 0 1 1 55 41A5 5 0 1 1 55 31Z"/>
+    </g>
+  </g>
+  <g transform="translate(90 550)">
+    <rect width="640" height="360" rx="28" fill="#20DDF5"/>
+    <text x="44" y="256" font-family="'DM Sans', system-ui, sans-serif" font-size="44" font-weight="700" fill="#071426">Electric Pulse</text>
+    <text x="44" y="304" font-family="'DM Sans', system-ui, sans-serif" font-size="24" font-weight="400" fill="#071426">HEX #20DDF5 · RGB 32, 221, 245</text>
+    <g transform="translate(510 44) scale(0.85)" fill="#071426">
+      <path fill-rule="evenodd" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+      <path fill-rule="evenodd" d="M50 26A15 15 0 1 0 50 56A15 15 0 1 0 50 26ZM55 31A5 5 0 1 1 55 41A5 5 0 1 1 55 31Z"/>
+    </g>
+  </g>
+  <g transform="translate(770 550)">
+    <rect width="640" height="360" rx="28" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="3"/>
+    <text x="44" y="256" font-family="'DM Sans', system-ui, sans-serif" font-size="44" font-weight="700" fill="#071426">Pure White</text>
+    <text x="44" y="304" font-family="'DM Sans', system-ui, sans-serif" font-size="24" font-weight="400" fill="#475569">HEX #FFFFFF · RGB 255, 255, 255</text>
+    <g transform="translate(510 44) scale(0.85)" fill="#00A8C6">
+      <path fill-rule="evenodd" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+      <path fill-rule="evenodd" d="M50 26A15 15 0 1 0 50 56A15 15 0 1 0 50 26ZM55 31A5 5 0 1 1 55 41A5 5 0 1 1 55 31Z"/>
+    </g>
+  </g>
+</svg>

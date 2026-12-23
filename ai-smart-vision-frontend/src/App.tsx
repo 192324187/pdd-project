@@ -36,6 +36,7 @@ import {
   onTtsState,
   onVoiceAction,
   parseVoiceCommand,
+  type AuthVoiceFields,
   type SpeechRecognitionLike,
 } from './voiceAssistant'
 
@@ -146,20 +147,26 @@ let voiceAssistantSnapshot: VoiceAssistantSnapshot = {
   awake: false,
   supported: true,
   needsTap: false,
-  status: 'Say "Hey Vision" to start any scan',
+  status: 'Say "Hey Vision" to control any screen or sign in',
   lastHeard: '',
 }
 
 const VOICE_STATUS_EVENT = 'smartvision:voice-status'
 const VOICE_CONTROL_EVENT = 'smartvision:voice-control'
+const SETTINGS_UPDATED_EVENT = 'smartvision:settings-updated'
+let authVoicePromptField: 'name' | 'email' | 'password' | null = null
+
+function setAuthVoicePromptField(field: 'name' | 'email' | 'password' | null) {
+  authVoicePromptField = field
+}
 
 function publishVoiceSnapshot(patch: Partial<VoiceAssistantSnapshot>) {
   voiceAssistantSnapshot = { ...voiceAssistantSnapshot, ...patch }
   window.dispatchEvent(new CustomEvent<VoiceAssistantSnapshot>(VOICE_STATUS_EVENT, { detail: voiceAssistantSnapshot }))
 }
 
-function sendVoiceControl(action: 'wake' | 'toggle' | 'help') {
-  window.dispatchEvent(new CustomEvent<{ action: 'wake' | 'toggle' | 'help' }>(VOICE_CONTROL_EVENT, { detail: { action } }))
+function sendVoiceControl(action: 'wake' | 'toggle' | 'help' | 'keep-awake') {
+  window.dispatchEvent(new CustomEvent<{ action: 'wake' | 'toggle' | 'help' | 'keep-awake' }>(VOICE_CONTROL_EVENT, { detail: { action } }))
 }
 
 function resolveUserDisplayName(fallback?: string): string {
@@ -235,7 +242,13 @@ function speak(text: string, fallbackText?: string, onDone?: () => void) {
     utterance.volume = Math.max(0.1, Math.min(1, settings.volume / 100))
     utterance.rate = Math.max(0.5, Math.min(2, 0.5 + (settings.speed / 100) * 1.5))
     utterance.lang = spokenLang
-    if (matchedVoice) utterance.voice = matchedVoice
+    if (matchedVoice) {
+      try {
+        utterance.voice = matchedVoice
+      } catch {
+        // Ignore invalid SpeechSynthesisVoice objects on constrained browsers
+      }
+    }
     emitTtsState(true)
     const maxWaitMs = Math.min(14000, Math.max(2500, spokenText.length * 95))
     ttsSafetyTimer = window.setTimeout(() => {
@@ -256,8 +269,15 @@ function speak(text: string, fallbackText?: string, onDone?: () => void) {
         finish()
       }
     }
-    window.speechSynthesis.resume()
-    window.speechSynthesis.speak(utterance)
+    try {
+      window.speechSynthesis.resume()
+      window.speechSynthesis.speak(utterance)
+    } catch {
+      if (activeUtterance === utterance) {
+        activeUtterance = null
+        finish()
+      }
+    }
   }
 
   if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
@@ -417,13 +437,20 @@ function HeyVisionBanner() {
   )
 }
 
-function GlobalVoiceAssistant({ active }: { active: boolean }) {
+function GlobalVoiceAssistant({ hasToken }: { hasToken: boolean }) {
   const navigate = useNavigate()
   const location = useLocation()
   const pathnameRef = useRef(location.pathname)
+  const hasTokenRef = useRef(hasToken)
   useEffect(() => {
     pathnameRef.current = location.pathname
   }, [location.pathname])
+  useEffect(() => {
+    hasTokenRef.current = hasToken
+    if (!hasToken) {
+      sessionStorage.removeItem('smartVisionWelcomed')
+    }
+  }, [hasToken])
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const enabledRef = useRef(true)
@@ -452,7 +479,7 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
     publishVoiceSnapshot({ listening: false })
   }
 
-  const openAwakeWindow = (ms = 12000) => {
+  const openAwakeWindow = (ms = 14000) => {
     awakeRef.current = true
     publishVoiceSnapshot({ awake: true })
     window.clearTimeout(awakeTimerRef.current)
@@ -463,11 +490,15 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
   }
 
   const executeIntent = async (transcript: string) => {
-    if (Date.now() - lastTtsEndAt < 750 || isTtsEcho(transcript, lastSpokenAnnouncement.text)) {
+    if (Date.now() - lastTtsEndAt < 300 || isTtsEcho(transcript, lastSpokenAnnouncement.text)) {
       return
     }
     const ownerKeyword = (loadSettings().ownerVoiceKeyword || '').trim()
-    const intent = parseVoiceCommand(transcript, awakeRef.current, ownerKeyword)
+    const intent = parseVoiceCommand(transcript, awakeRef.current, ownerKeyword, {
+      pathname: pathnameRef.current,
+      hasToken: hasTokenRef.current,
+      authPromptField: authVoicePromptField,
+    })
     if (intent.type === 'ignore') return
 
     publishVoiceSnapshot({ lastHeard: transcript })
@@ -476,17 +507,198 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
     publishVoiceSnapshot({ awake: false })
 
     if (intent.type === 'wake') {
-      openAwakeWindow(12000)
-      const prompt = 'I am listening. Say go to object, currency, text, face, navigation, enroll name, or ask Gemini.'
-      publishVoiceSnapshot({ status: 'Say go to object, currency, text, face, navigation, or ask Gemini' })
+      openAwakeWindow(15000)
+      const prompt = hasTokenRef.current
+        ? 'I am listening. Say go to object, currency, text, face, navigation, enroll name, or ask Gemini.'
+        : 'I am listening. Say create account with your name, email, and password, or say sign in.'
+      publishVoiceSnapshot({ status: prompt })
       speak(prompt)
       return
     }
 
+    if (intent.type === 'auth') {
+      if (intent.mode === 'logout') {
+        if (!hasTokenRef.current) {
+          speak('You are not signed in yet.')
+          return
+        }
+        try {
+          await apiRequest('/api/auth/logout', { method: 'POST' })
+        } catch {
+          // Ignore server logout failure; clear local session
+        } finally {
+          clearSession()
+          sessionStorage.removeItem('smartVisionWelcomed')
+          publishVoiceSnapshot({ status: 'Signed out' })
+          speak('You have been signed out. Say sign in or create account anytime.')
+          navigate('/login', { replace: true })
+        }
+        return
+      }
+
+      if (intent.mode === 'get-started') {
+        const dest = hasTokenRef.current ? '/home' : '/login'
+        navigate(dest)
+        if (!hasTokenRef.current) {
+          speak('Sign in screen. Say your email and password, or say create account.')
+        }
+        return
+      }
+
+      if (intent.mode === 'register') {
+        if (hasTokenRef.current) {
+          clearSession()
+          sessionStorage.removeItem('smartVisionWelcomed')
+        }
+        const pendingPayload = { ...(intent.fields || {}), guided: true }
+        publishVoiceSnapshot({ status: intent.spoken })
+        if (pathnameRef.current === '/register') {
+          dispatchVoiceAction({ action: 'auth-fill', fields: pendingPayload })
+        } else {
+          sessionStorage.setItem('smartVisionPendingAuth', JSON.stringify(pendingPayload))
+          navigate('/register')
+        }
+        return
+      }
+
+      if (intent.mode === 'login') {
+        if (hasTokenRef.current && !intent.fields?.email && !intent.fields?.password) {
+          speak(`You are already signed in as ${resolveUserDisplayName()}. Say go to home, object, currency, face, or navigation.`)
+          return
+        }
+        const pendingPayload = { ...(intent.fields || {}), guided: true }
+        publishVoiceSnapshot({ status: intent.spoken })
+        if (pathnameRef.current === '/login') {
+          dispatchVoiceAction({ action: 'auth-fill', fields: pendingPayload })
+        } else {
+          sessionStorage.setItem('smartVisionPendingAuth', JSON.stringify(pendingPayload))
+          navigate('/login')
+        }
+        return
+      }
+
+      if (intent.mode === 'forgot-password') {
+        publishVoiceSnapshot({ status: intent.spoken })
+        if (pathnameRef.current === '/login') {
+          dispatchVoiceAction({ action: 'auth-forgot', fields: intent.fields })
+        } else {
+          sessionStorage.setItem('smartVisionPendingAuth', JSON.stringify({ ...(intent.fields || {}), forgot: true }))
+          navigate('/login')
+        }
+        return
+      }
+
+      if (intent.mode === 'submit') {
+        if (pathnameRef.current === '/login' || pathnameRef.current === '/register') {
+          dispatchVoiceAction({ action: 'auth-submit' })
+        }
+        return
+      }
+
+      // 'fill' mode
+      if (pathnameRef.current === '/profile' && intent.fields?.name) {
+        dispatchVoiceAction({ action: 'profile-name', name: intent.fields.name })
+        return
+      }
+      if (pathnameRef.current === '/' && !hasTokenRef.current) {
+        const target = intent.fields?.name ? '/register' : '/login'
+        sessionStorage.setItem('smartVisionPendingAuth', JSON.stringify({ ...(intent.fields || {}), guided: true }))
+        navigate(target)
+        return
+      }
+      if (pathnameRef.current === '/login' || pathnameRef.current === '/register') {
+        dispatchVoiceAction({ action: 'auth-fill', fields: { ...(intent.fields || {}), guided: true } })
+      } else {
+        speak('Please open login or create account to dictate account details.')
+      }
+      return
+    }
+
+    if (intent.type === 'language') {
+      saveLanguagePreference(intent.lang)
+      window.dispatchEvent(new Event(SETTINGS_UPDATED_EVENT))
+      const msg = `Language changed to ${intent.label}.`
+      publishVoiceSnapshot({ status: msg })
+      speak(msg)
+      return
+    }
+
+    if (intent.type === 'setting') {
+      const current = loadSettings()
+      const next: AppSettings = { ...current }
+      if (intent.key === 'contrast' && intent.value !== undefined) next.contrast = intent.value
+      if (intent.key === 'motion' && intent.value !== undefined) next.motion = intent.value
+      if (intent.key === 'faceConsent' && intent.value !== undefined) next.faceConsent = intent.value
+      if (intent.key === 'textSize' && intent.textSize) next.textSize = intent.textSize
+      if (intent.key === 'speed' && intent.speedDelta) {
+        next.speed = Math.max(0, Math.min(100, (current.speed ?? 50) + intent.speedDelta))
+      }
+      if (intent.key === 'ownerKeyword') next.ownerVoiceKeyword = intent.keyword || ''
+      localStorage.setItem(settingsStorageKey(), JSON.stringify(next))
+      applyAccessibilitySettings(next)
+      window.dispatchEvent(new Event(SETTINGS_UPDATED_EVENT))
+      if (hasTokenRef.current && intent.key === 'speed') {
+        const rate = Math.max(0.5, Math.min(2, Number((0.5 + (next.speed / 100) * 1.5).toFixed(2))))
+        apiRequest('/api/auth/preferences', {
+          method: 'PUT',
+          body: JSON.stringify({ language: next.language, voice_enabled: next.voice, speech_rate: rate }),
+        }).catch(() => undefined)
+      }
+      publishVoiceSnapshot({ status: intent.spoken })
+      speak(intent.spoken)
+      return
+    }
+
+    if (intent.type === 'onboarding') {
+      if (intent.action === 'skip') dispatchVoiceAction({ action: 'onboarding-skip' })
+      else dispatchVoiceAction({ action: 'onboarding-next' })
+      return
+    }
+
+    if (intent.type === 'navigate-back') {
+      if (pathnameRef.current === '/') {
+        speak('Already on the welcome screen.')
+      } else {
+        speak('Going back.')
+        navigate(-1)
+      }
+      return
+    }
+
+    // Require login for protected recognition / dashboard routes
+    if (!hasTokenRef.current && (intent.type === 'route' || intent.type === 'enroll-face' || intent.type === 'enroll-face-prompt' || intent.type === 'history')) {
+      const prompt = 'Please sign in or create an account first. Say sign in with your email and password, or say create account.'
+      publishVoiceSnapshot({ status: prompt })
+      speak(prompt)
+      if (pathnameRef.current !== '/login' && pathnameRef.current !== '/register') {
+        navigate('/login')
+      }
+      return
+    }
+
+    if (intent.type === 'history') {
+      publishVoiceSnapshot({ status: intent.spoken })
+      if (pathnameRef.current !== '/history') {
+        speak(intent.spoken)
+        navigate('/history?autostart=1')
+        return
+      }
+      if (intent.action === 'clear') dispatchVoiceAction({ action: 'history-clear' })
+      else if (intent.action === 'filter') dispatchVoiceAction({ action: 'history-filter', filter: intent.filter })
+      else dispatchVoiceAction({ action: 'history-read' })
+      return
+    }
+
     if (intent.type === 'gemini-ask') {
+      if (!hasTokenRef.current) {
+        const msg = 'Please sign in first to ask Gemini.'
+        publishVoiceSnapshot({ status: msg })
+        speak(msg)
+        return
+      }
       publishVoiceSnapshot({ status: `Searching Gemini: "${intent.query}"` })
-      const inRecognitionScreen = pathnameRef.current.startsWith('/scan') || pathnameRef.current === '/navigation'
-      if (inRecognitionScreen) {
+      const inRecognitionScreen = pathnameRef.current.startsWith('/scan') || pathnameRef.current === '/navigation' || pathnameRef.current === '/assistant'
+      if (inRecognitionScreen && hasTokenRef.current) {
         dispatchVoiceAction({ action: 'gemini-ask', query: intent.query })
       } else {
         try {
@@ -537,11 +749,22 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
     }
 
     if (intent.type === 'page-action') {
+      if (intent.action === 'mute') {
+        window.speechSynthesis?.cancel()
+        emitTtsState(false)
+        publishVoiceSnapshot({ status: 'Voice output stopped' })
+        return
+      }
       if (intent.action === 'repeat') {
         repeatLastAnnouncement()
         return
       }
-      if (intent.action === 'scan' && !pathnameRef.current.startsWith('/scan') && pathnameRef.current !== '/navigation') {
+      if (intent.action === 'scan' && !pathnameRef.current.startsWith('/scan') && pathnameRef.current !== '/navigation' && pathnameRef.current !== '/assistant') {
+        if (!hasTokenRef.current) {
+          speak('Please sign in first to scan.')
+          navigate('/login')
+          return
+        }
         speak('Opening object recognition and starting camera scan.')
         navigate('/scan/objects?autostart=1')
         return
@@ -551,14 +774,16 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
     }
 
     if (intent.type === 'help') {
-      const helpMsg = 'Say Hey Vision open object, currency, text, face, navigation, or say Hey Vision enroll followed by a person name.'
+      const helpMsg = hasTokenRef.current
+        ? 'You can say Hey Vision open object, currency, text, face, or navigation; scan now or stop; enroll followed by a name; ask Gemini anything; change language; read history; settings; or sign out.'
+        : 'Welcome to AI Smart Vision. Say Hey Vision create account with your name, email, and password to register, or say Hey Vision sign in with your email and password.'
       publishVoiceSnapshot({ status: helpMsg })
       speak(helpMsg)
     }
   }
 
   const startRecognizer = () => {
-    if (!mountedRef.current || !active || !enabledRef.current || ttsSpeakingRef.current || micLockedRef.current) return
+    if (!mountedRef.current || !enabledRef.current || ttsSpeakingRef.current || micLockedRef.current) return
     if (recognitionRef.current) return
     const SpeechRec = getSpeechRecognitionCtor()
     if (!SpeechRec) {
@@ -598,7 +823,7 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
       recognition.onend = () => {
         recognitionRef.current = null
         publishVoiceSnapshot({ listening: false })
-        if (mountedRef.current && active && enabledRef.current && !ttsSpeakingRef.current && !micLockedRef.current) {
+        if (mountedRef.current && enabledRef.current && !ttsSpeakingRef.current && !micLockedRef.current) {
           restartTimerRef.current = window.setTimeout(startRecognizer, 350)
         }
       }
@@ -607,20 +832,18 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
         supported: true,
         listening: true,
         needsTap: false,
-        status: 'Listening — say "Hey Vision open object, currency, face, or navigation"',
+        status: hasTokenRef.current
+          ? 'Listening — say "Hey Vision open object, currency, face, or navigation"'
+          : 'Listening — say "Hey Vision create account" or "Hey Vision sign in"',
       })
     } catch {
       recognitionRef.current = null
-      publishVoiceSnapshot({ listening: false, needsTap: true, status: 'Tap anywhere to start "Hey Vision" voice listening' })
+      publishVoiceSnapshot({ listening: false, needsTap: true, status: 'Tap here to start "Hey Vision" voice listening' })
     }
   }
 
   useEffect(() => {
     mountedRef.current = true
-    if (!active) {
-      stopRecognizer()
-      return () => { mountedRef.current = false }
-    }
 
     const unsubTts = onTtsState(speaking => {
       ttsSpeakingRef.current = speaking
@@ -628,7 +851,7 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
         stopRecognizer()
       } else if (enabledRef.current && !micLockedRef.current) {
         window.clearTimeout(restartTimerRef.current)
-        restartTimerRef.current = window.setTimeout(startRecognizer, 550)
+        restartTimerRef.current = window.setTimeout(startRecognizer, 650)
       }
     })
 
@@ -643,7 +866,7 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
     })
 
     const handleControl = (event: Event) => {
-      const action = (event as CustomEvent<{ action: 'wake' | 'toggle' | 'help' }>).detail?.action
+      const action = (event as CustomEvent<{ action: 'wake' | 'toggle' | 'help' | 'keep-awake' }>).detail?.action
       if (action === 'toggle') {
         enabledRef.current = !enabledRef.current
         publishVoiceSnapshot({ enabled: enabledRef.current })
@@ -660,32 +883,34 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
         enabledRef.current = true
         publishVoiceSnapshot({ enabled: true })
         stopRecognizer()
-        openAwakeWindow(12000)
+        openAwakeWindow(15000)
         startRecognizer()
-        speak('Listening. Say object, currency, text, face, navigation, or enroll name.')
+        speak(
+          hasTokenRef.current
+            ? 'Listening. Say object, currency, text, face, navigation, or ask Gemini.'
+            : 'Listening. Say create account or sign in with your details.',
+        )
+      } else if (action === 'keep-awake') {
+        enabledRef.current = true
+        publishVoiceSnapshot({ enabled: true })
+        openAwakeWindow(20000)
+        if (!recognitionRef.current && !ttsSpeakingRef.current && !micLockedRef.current) {
+          const delay = Math.max(0, 650 - (Date.now() - lastTtsEndAt))
+          window.clearTimeout(restartTimerRef.current)
+          restartTimerRef.current = window.setTimeout(startRecognizer, delay)
+        }
       }
     }
     window.addEventListener(VOICE_CONTROL_EVENT, handleControl)
 
-    const greetUser = (who: string) => {
-      openAwakeWindow(9000)
-      const msg = `Hi ${who}, welcome! What can I do for you?`
-      publishVoiceSnapshot({ status: msg })
-      speak(msg)
-    }
-
-    const pendingName = sessionStorage.getItem('smartVisionPendingGreeting')
-    if (pendingName) {
-      sessionStorage.removeItem('smartVisionPendingGreeting')
-      sessionStorage.setItem('smartVisionWelcomed', '1')
-      window.setTimeout(() => greetUser(pendingName), 150)
-    }
-
     const onFirstGesture = () => {
       unlockSpeech()
-      if (!sessionStorage.getItem('smartVisionWelcomed')) {
+      if (hasTokenRef.current && !sessionStorage.getItem('smartVisionWelcomed')) {
         sessionStorage.setItem('smartVisionWelcomed', '1')
-        greetUser(resolveUserDisplayName())
+        openAwakeWindow(9000)
+        const msg = `Hi ${resolveUserDisplayName()}, welcome! What can I do for you?`
+        publishVoiceSnapshot({ status: msg })
+        speak(msg)
       }
       if (enabledRef.current && !recognitionRef.current && !ttsSpeakingRef.current && !micLockedRef.current) {
         startRecognizer()
@@ -707,7 +932,24 @@ function GlobalVoiceAssistant({ active }: { active: boolean }) {
       stopRecognizer()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active])
+  }, [])
+
+  // Greet newly logged-in / registered user across route changes
+  useEffect(() => {
+    if (!hasToken) return
+    if (!sessionStorage.getItem('smartVisionPendingGreeting')) return
+    const timer = window.setTimeout(() => {
+      const pendingName = sessionStorage.getItem('smartVisionPendingGreeting')
+      if (!pendingName) return
+      sessionStorage.removeItem('smartVisionPendingGreeting')
+      sessionStorage.setItem('smartVisionWelcomed', '1')
+      openAwakeWindow(10000)
+      const msg = `Hi ${pendingName}, welcome! What can I do for you?`
+      publishVoiceSnapshot({ status: msg })
+      speak(msg)
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [hasToken, location.pathname])
 
   return null
 }
@@ -734,7 +976,8 @@ function Splash() {
         <VisionOrb small />
         <div className="brand-lockup"><Eye size={25} /><span>AI SMART VISION</span></div>
         <h1>SEE BEYOND<br /><em>LIMITS.</em></h1>
-        <p>{getToken() ? 'Say "Hey Vision" or tap Get Started for hands-free vision guidance.' : 'Your intelligent vision companion for a more connected, confident world.'}</p>
+        <p>{getToken() ? 'Say "Hey Vision" or tap Get Started for hands-free vision guidance.' : 'Your intelligent vision companion. Say "Hey Vision create account" or "Hey Vision sign in".'}</p>
+        <HeyVisionBanner />
         <button className="primary-button" onClick={() => { unlockSpeech(); navigate(getToken() ? '/home' : '/login') }}>Get Started <ChevronRight /></button>
       </motion.div>
     </div>
@@ -749,10 +992,26 @@ function Onboarding() {
     { title: 'Read Everything', copy: 'Read books, labels, documents, and signboards with visual text recognition.', icon: FileText },
     { title: 'Hear Your World', copy: 'Experience intelligent voice guidance and real-time assistance.', icon: Volume2 },
   ]
+  useEffect(() => onVoiceAction(detail => {
+    if (detail.action === 'onboarding-skip') {
+      speak('Opening Smart Vision home.')
+      navigate('/home')
+    } else if (detail.action === 'onboarding-next' || detail.action === 'scan') {
+      if (slide < 2) {
+        const nextSlide = slide + 1
+        setSlide(nextSlide)
+        speak(`${slides[nextSlide].title}. ${slides[nextSlide].copy}`)
+      } else {
+        speak('Opening Smart Vision home.')
+        navigate('/home')
+      }
+    }
+  }))
   const Icon = slides[slide].icon
   return (
     <div className="onboarding">
       <button className="text-button skip" onClick={() => navigate('/home')}>Skip</button>
+      <HeyVisionBanner />
       <motion.div key={slide} initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} className="onboarding-visual">
         <div className="illustration"><Icon /><div className="illustration-ring" /></div>
         <h1>{slides[slide].title}</h1>
@@ -777,41 +1036,99 @@ function AuthPage({ registerMode = false }: { registerMode?: boolean }) {
   const [showServer, setShowServer] = useState(false)
   const [serverUrl, setServerUrl] = useState(() => getCustomApiUrl() || getApiUrl())
 
-  const submit = async () => {
-    if (registerMode && name.trim().length === 0) {
-      setError('Please enter a display name.')
+  const nameRef = useRef(name)
+  const emailRef = useRef(email)
+  const passwordRef = useRef(password)
+  const registerModeRef = useRef(registerMode)
+  useEffect(() => {
+    nameRef.current = name
+    emailRef.current = email
+    passwordRef.current = password
+    registerModeRef.current = registerMode
+  }, [name, email, password, registerMode])
+
+  const promptNextField = (curName: string, curEmail: string, curPass: string, isReg: boolean) => {
+    const promptWithAwake = (msg: string, field: 'name' | 'email' | 'password') => {
+      setAuthVoicePromptField(field)
+      setNotice(msg)
+      speak(msg, undefined, () => {
+        sendVoiceControl('keep-awake')
+      })
+    }
+    if (isReg && !curName.trim()) {
+      promptWithAwake('Please say your display name.', 'name')
+      return false
+    }
+    if (!curEmail.trim() || !curEmail.includes('@')) {
+      promptWithAwake(
+        isReg
+          ? (curName.trim() ? `Display name set to ${curName}. Now say your email address.` : 'Please say your email address.')
+          : 'Please say your email address, or say use saved email.',
+        'email',
+      )
+      return false
+    }
+    if (curPass.length < 8) {
+      promptWithAwake(
+        curPass.length > 0
+          ? 'Password must be at least 8 characters. Please say a longer password.'
+          : `Email set to ${curEmail}. Now say your password, at least 8 characters.`,
+        'password',
+      )
+      return false
+    }
+    setAuthVoicePromptField(null)
+    return true
+  }
+
+  const submitWithValues = async (curName = nameRef.current, curEmail = emailRef.current, curPass = passwordRef.current, fromVoice = false) => {
+    const isReg = registerModeRef.current
+    if (isReg && curName.trim().length === 0) {
+      const msg = 'Please enter a display name.'
+      setError(msg)
+      if (fromVoice) promptNextField(curName, curEmail, curPass, isReg)
       return
     }
-    if (!email.trim() || !email.includes('@')) {
-      setError('Please enter a valid email address.')
+    if (!curEmail.trim() || !curEmail.includes('@')) {
+      const msg = 'Please enter a valid email address.'
+      setError(msg)
+      if (fromVoice) promptNextField(curName, curEmail, curPass, isReg)
       return
     }
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters.')
+    if (curPass.length < 8) {
+      const msg = 'Password must be at least 8 characters.'
+      setError(msg)
+      if (fromVoice) promptNextField(curName, curEmail, curPass, isReg)
       return
     }
+    setAuthVoicePromptField(null)
     setBusy(true)
     setError('')
     setNotice('')
     unlockSpeech()
     try {
-      if (registerMode) {
-        await register(email, password, name)
-        sessionStorage.setItem('smartVisionPendingGreeting', resolveUserDisplayName(name))
+      if (isReg) {
+        await register(curEmail, curPass, curName)
+        localStorage.setItem('smartVisionLastEmail', curEmail.trim())
+        sessionStorage.setItem('smartVisionPendingGreeting', resolveUserDisplayName(curName))
         navigate('/onboarding')
       } else {
-        await login(email, password)
-        sessionStorage.setItem('smartVisionPendingGreeting', resolveUserDisplayName(email.split('@')[0]))
+        await login(curEmail, curPass)
+        localStorage.setItem('smartVisionLastEmail', curEmail.trim())
+        sessionStorage.setItem('smartVisionPendingGreeting', resolveUserDisplayName(curEmail.split('@')[0]))
         navigate('/home')
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Authentication failed.'
       setError(msg)
+      if (fromVoice || loadSettings().voice) speak(msg)
       if (/reach backend|failed to fetch/i.test(msg)) setShowServer(true)
     } finally {
       setBusy(false)
     }
   }
+
+  const submit = () => submitWithValues(nameRef.current, emailRef.current, passwordRef.current, false)
 
   const saveAuthServer = async () => {
     setError('')
@@ -825,31 +1142,119 @@ function AuthPage({ registerMode = false }: { registerMode?: boolean }) {
     }
   }
 
-  const handleReset = async () => {
-    if (!email.trim() || !email.includes('@')) {
-      setError('Enter your email address first to receive a password reset link.')
+  const handleReset = async (targetEmail = emailRef.current) => {
+    if (!targetEmail.trim() || !targetEmail.includes('@')) {
+      const msg = 'Enter or say your email address first to receive a password reset link.'
+      setError(msg)
+      speak(msg)
       return
     }
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      const res = await resetPassword(email.trim())
-      setNotice(res.message || 'Password reset email sent if the account exists.')
+      const res = await resetPassword(targetEmail.trim())
+      const msg = res.message || 'Password reset email sent if the account exists.'
+      setNotice(msg)
+      speak(msg)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Password reset request failed.')
+      const msg = err instanceof Error ? err.message : 'Password reset request failed.'
+      setError(msg)
+      speak(msg)
     } finally {
       setBusy(false)
     }
   }
 
+  const applyVoiceAuthFields = (fields: AuthVoiceFields & { guided?: boolean; forgot?: boolean }) => {
+    if (fields.clear) {
+      setName('')
+      setEmail('')
+      setPassword('')
+      setError('')
+      setNotice('Form cleared.')
+      if (fields.guided) promptNextField('', '', '', registerModeRef.current)
+      return
+    }
+    let nextName = nameRef.current
+    let nextEmail = emailRef.current
+    let nextPass = passwordRef.current
+    if (fields.name !== undefined && fields.name.trim()) {
+      nextName = fields.name.trim()
+      nameRef.current = nextName
+      setName(nextName)
+    }
+    if (fields.useSavedEmail) {
+      const saved = (localStorage.getItem('smartVisionLastEmail') || localStorage.getItem('smartVisionEmail') || '').trim()
+      if (saved) {
+        nextEmail = saved
+        emailRef.current = saved
+        setEmail(saved)
+      }
+    }
+    if (fields.email !== undefined && fields.email.trim()) {
+      nextEmail = fields.email.trim()
+      emailRef.current = nextEmail
+      setEmail(nextEmail)
+    }
+    if (fields.password !== undefined && fields.password.trim()) {
+      nextPass = fields.password.trim()
+      passwordRef.current = nextPass
+      setPassword(nextPass)
+    }
+    if (fields.forgot) {
+      void handleReset(nextEmail)
+      return
+    }
+    const ready = promptNextField(nextName, nextEmail, nextPass, registerModeRef.current)
+    if (ready || fields.submit) {
+      void submitWithValues(nextName, nextEmail, nextPass, true)
+    }
+  }
+
+  useEffect(() => {
+    setAuthVoicePromptField(null)
+    if (!sessionStorage.getItem('smartVisionPendingAuth')) {
+      return () => {
+        setAuthVoicePromptField(null)
+      }
+    }
+    const timer = window.setTimeout(() => {
+      const rawPending = sessionStorage.getItem('smartVisionPendingAuth')
+      if (!rawPending) return
+      sessionStorage.removeItem('smartVisionPendingAuth')
+      try {
+        const parsed = JSON.parse(rawPending) as AuthVoiceFields
+        applyVoiceAuthFields(parsed)
+      } catch {
+        // Ignore malformed pending auth payload
+      }
+    }, 80)
+    return () => {
+      window.clearTimeout(timer)
+      setAuthVoicePromptField(null)
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registerMode])
+
+  useEffect(() => onVoiceAction(detail => {
+    if (detail.action === 'auth-fill' && detail.fields) {
+      applyVoiceAuthFields({ ...detail.fields, guided: true })
+    } else if (detail.action === 'auth-submit') {
+      void submitWithValues(nameRef.current, emailRef.current, passwordRef.current, true)
+    } else if (detail.action === 'auth-forgot') {
+      void handleReset(detail.fields?.email || emailRef.current)
+    }
+  }))
+
   return (
     <div className="onboarding auth-page">
       <button className="text-button skip" onClick={() => navigate('/')}>Back</button>
+      <HeyVisionBanner />
       <div className="onboarding-visual">
         <VisionOrb small />
         <h1>{registerMode ? 'Create Account' : 'Welcome Back'}</h1>
-        <p>{registerMode ? 'Create your Smart Vision profile.' : 'Sign in to connect to your vision assistant.'}</p>
+        <p>{registerMode ? 'Create your Smart Vision profile — type or say your name, email, and password.' : 'Sign in to connect to your vision assistant — type or speak your email and password.'}</p>
       </div>
       <form className="auth-form" onSubmit={e => { e.preventDefault(); void submit() }}>
         {registerMode && <input value={name} onChange={e => setName(e.target.value)} placeholder="Display name" aria-label="Display name" required />}
@@ -1307,6 +1712,14 @@ function CurrencyScanner({ compact = false }: { compact?: boolean }) {
 function ScanPage() {
   const [mode, setMode] = useState<'objects' | 'currency'>('objects')
   const navigate = useNavigate()
+  useEffect(() => onVoiceAction(detail => {
+    if (detail.action === 'scan') {
+      navigate(`/scan/${mode}?autostart=1`)
+    } else if (detail.action === 'scan-mode' && detail.mode) {
+      setMode(detail.mode)
+      speak(`Switched to ${detail.mode} scanner.`)
+    }
+  }), [mode, navigate])
   return (
     <AppLayout title="AI Vision Scanner" back>
       <div className="segmented">
@@ -1495,6 +1908,13 @@ function TextPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const autoScanRef = useRef(searchParams.get('autostart') === '1')
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const capture = async (targetVideo?: HTMLVideoElement | null) => {
     unlockSpeech()
     setError('')
@@ -1503,6 +1923,7 @@ function TextPage() {
       const file = await captureVisibleFrame(targetVideo || video || undefined)
       const lang = encodeURIComponent(loadSettings().language || 'en')
       const response = await apiUpload<{ extracted_text: string }>(`/api/vision/read-text?lang=${lang}`, file)
+      if (!mountedRef.current) return
       if (!response.success) throw new Error(apiErrorMessage(response, 'Text reading failed.'))
       const extracted = response.data?.extracted_text || ''
       const voice = response.voice_response || 'No readable text found'
@@ -1513,9 +1934,9 @@ function TextPage() {
       if (response.history_id === '') setError('Cloud history is unavailable; this result remains on this device only.')
       speak(voice, response.speech_fallback)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Text reading failed.')
+      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Text reading failed.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
   useEffect(() => {
@@ -2149,6 +2570,23 @@ function AssistantPage() {
       speak(answer)
     }
   }
+  useEffect(() => onVoiceAction(detail => {
+    if (detail.action === 'gemini-ask' && detail.query) {
+      void ask(detail.query)
+    } else if (detail.action === 'scan') {
+      setCamera(true)
+      void ask('describe what is in front of me')
+    } else if (detail.action === 'stop') {
+      recognitionRef.current?.stop()
+      recognitionRef.current = null
+      emitMicLock(false)
+      setCamera(false)
+      setState('idle')
+      speak('Assistant stopped.')
+    } else if (detail.action === 'repeat' && response) {
+      speak(response, responseFallback)
+    }
+  }))
   const toggleVoice = () => {
     if (state === 'listening') {
       recognitionRef.current?.stop()
@@ -2278,6 +2716,20 @@ function HistoryPage() {
     setItems(remoteItems.filter(item => failedIds.has(item.id)))
     setConfirm(false)
   }
+  useEffect(() => onVoiceAction(detail => {
+    if (detail.action === 'history-filter' && detail.filter) {
+      setFilter(detail.filter)
+      speak(`Showing ${detail.filter} history.`)
+    } else if (detail.action === 'history-clear') {
+      void clear()
+      speak('Scan history cleared.')
+    } else if (detail.action === 'history-read' || detail.action === 'repeat') {
+      const summary = visible.length
+        ? visible.slice(0, 3).map(entry => `${entry.category}: ${entry.result}`).join('. ')
+        : 'Your scan history is empty.'
+      speak(summary)
+    }
+  }))
   return (
     <AppLayout title="Scan History">
       <div className="search-box">
@@ -2312,21 +2764,31 @@ function ProfilePage() {
       })
       .catch(err => setError(err instanceof Error ? err.message : 'Unable to load account details.'))
   }, [])
-  const saveProfile = async () => {
-    if (!name.trim()) {
+  const saveProfile = async (overrideName?: string) => {
+    const candidate = (overrideName ?? name).trim()
+    if (!candidate) {
       setError('Display name cannot be empty.')
       return
     }
     setError('')
     try {
-      if (getToken()) await apiRequest('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ display_name: name.trim() }) })
-      localStorage.setItem('smartVisionName', name.trim())
-      setName(name.trim())
+      if (getToken()) await apiRequest('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ display_name: candidate }) })
+      localStorage.setItem('smartVisionName', candidate)
+      setName(candidate)
       setEditing(false)
+      if (overrideName) speak(`Profile name updated to ${candidate}.`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save profile.')
+      const msg = err instanceof Error ? err.message : 'Unable to save profile.'
+      setError(msg)
+      if (overrideName) speak(msg)
     }
   }
+  useEffect(() => onVoiceAction(detail => {
+    if (detail.action === 'profile-name' && detail.name) {
+      setName(detail.name)
+      void saveProfile(detail.name)
+    }
+  }))
   const signOut = async () => {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' })
@@ -2417,6 +2879,11 @@ function SettingsPage() {
     }
   }
   useEffect(() => { applyAccessibilitySettings(settings) }, [settings])
+  useEffect(() => {
+    const onSettingsSync = () => setSettings(loadSettings())
+    window.addEventListener(SETTINGS_UPDATED_EVENT, onSettingsSync)
+    return () => window.removeEventListener(SETTINGS_UPDATED_EVENT, onSettingsSync)
+  }, [])
   const saveServer = async () => {
     setServerNotice('')
     setCustomApiUrl(serverUrl)
@@ -2518,13 +2985,13 @@ function AppRoutes() {
   }
   return (
     <>
-      <GlobalVoiceAssistant active={hasToken} />
+      <GlobalVoiceAssistant hasToken={hasToken} />
       <AnimatePresence mode="wait">
         <motion.div key={location.pathname} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
           <Routes location={location}>
             <Route path="/" element={<Splash />} />
-            <Route path="/login" element={<AuthPage />} />
-            <Route path="/register" element={<AuthPage registerMode />} />
+            <Route path="/login" element={<AuthPage key="login" />} />
+            <Route path="/register" element={<AuthPage key="register" registerMode />} />
             <Route path="/onboarding" element={<Onboarding />} />
             <Route path="/home" element={<HomePage />} />
             <Route path="/scan" element={<ScanPage />} />

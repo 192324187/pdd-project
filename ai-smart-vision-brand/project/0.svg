@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 1000">
+  <rect width="1500" height="1000" fill="#FFFFFF"/>
+  <g stroke="#00A8C6" stroke-width="2" stroke-opacity="0.28" fill="none">
+    <line x1="120" y1="120" x2="1380" y2="120" stroke-dasharray="6 10"/>
+    <line x1="120" y1="880" x2="1380" y2="880" stroke-dasharray="6 10"/>
+    <line x1="120" y1="120" x2="120" y2="880" stroke-dasharray="6 10"/>
+    <line x1="1380" y1="120" x2="1380" y2="880" stroke-dasharray="6 10"/>
+  </g>
+  <g transform="translate(262 396)">
+    <g transform="scale(2.15)">
+      <path fill-rule="evenodd" fill="#00A8C6" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+      <path fill="#071426" d="M29 23.5C22.5 31.5 22.5 50.5 29 58.5L37 52C32.2 46.2 32.2 35.8 37 30Z"/>
+      <path fill="#071426" d="M71 23.5C77.5 31.5 77.5 50.5 71 58.5L63 52C67.8 46.2 67.8 35.8 63 30Z"/>
+      <path fill-rule="evenodd" fill="#071426" d="M50 26A15 15 0 1 0 50 56A15 15 0 1 0 50 26ZM55 31A5 5 0 1 1 55 41A5 5 0 1 1 55 31Z"/>
+    </g>
+    <text x="268" y="114" font-family="'DM Sans', system-ui, sans-serif" font-size="108" font-weight="700" letter-spacing="-3" fill="#071426">AI Smart Vision</text>
+  </g>
+  <text x="120" y="96" font-family="'DM Sans', system-ui, sans-serif" font-size="22" font-weight="700" letter-spacing="3" fill="#00A8C6">01 · PRIMARY SIGNATURE</text>
+  <text x="120" y="925" font-family="'DM Sans', system-ui, sans-serif" font-size="24" font-weight="400" fill="#475569">Acoustic Iris · Optical aperture framed by spoken command brackets</text>
+</svg>

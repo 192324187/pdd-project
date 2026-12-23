@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 1000">
+  <defs><clipPath id="asv-type-clip"><rect width="1500" height="1000"/></clipPath></defs>
+  <rect width="1500" height="1000" fill="#FFFFFF"/>
+  <g stroke="#00A8C6" stroke-width="2" stroke-opacity="0.22" fill="none" clip-path="url(#asv-type-clip)">
+    <circle cx="1220" cy="480" r="240"/>
+    <circle cx="1220" cy="480" r="370"/>
+    <circle cx="1220" cy="480" r="500"/>
+  </g>
+  <text x="110" y="96" font-family="'DM Sans', system-ui, sans-serif" font-size="22" font-weight="700" letter-spacing="3" fill="#00A8C6">05 · TYPOGRAPHY POSTER</text>
+  <text x="110" y="340" font-family="'DM Sans', system-ui, sans-serif" font-size="112" font-weight="700" letter-spacing="-4" fill="#071426">Hear your</text>
+  <text x="110" y="458" font-family="'DM Sans', system-ui, sans-serif" font-size="112" font-weight="700" letter-spacing="-4" fill="#071426">world.</text>
+  <text x="110" y="610" font-family="'DM Sans', system-ui, sans-serif" font-size="112" font-weight="700" letter-spacing="-4" fill="#00A8C6">See beyond</text>
+  <text x="110" y="728" font-family="'DM Sans', system-ui, sans-serif" font-size="112" font-weight="700" letter-spacing="-4" fill="#00A8C6">limits.</text>
+  <rect x="110" y="832" width="1280" height="2" fill="#E2E8F0"/>
+  <text x="110" y="892" font-family="'DM Sans', system-ui, sans-serif" font-size="24" font-weight="700" fill="#071426">DM Sans</text>
+  <text x="242" y="892" font-family="'DM Sans', system-ui, sans-serif" font-size="24" font-weight="400" fill="#475569">Regular 400 · Bold 700 · Tight negative tracking for crisp glanceable voice UI</text>
+  <g transform="translate(1240 852) scale(0.5)">
+    <path fill-rule="evenodd" fill="#071426" d="M0 41C14 11 31 0 50 0C69 0 86 11 100 41C86 71 69 82 50 82C31 82 14 71 0 41ZM17.5 41C27.5 57.5 38.5 65 50 65C61.5 65 72.5 57.5 82.5 41C72.5 24.5 61.5 17 50 17C38.5 17 27.5 24.5 17.5 41Z"/>
+    <path fill="#00A8C6" d="M29 23.5C22.5 31.5 22.5 50.5 29 58.5L37 52C32.2 46.2 32.2 35.8 37 30Z"/>
+    <path fill="#00A8C6" d="M71 23.5C77.5 31.5 77.5 50.5 71 58.5L63 52C67.8 46.2 67.8 35.8 63 30Z"/>
+    <path fill-rule="evenodd" fill="#071426" d="M50 26A15 15 0 1 0 50 56A15 15 0 1 0 50 26ZM55 31A5 5 0 1 1 55 41A5 5 0 1 1 55 31Z"/>
+  </g>
+</svg>
