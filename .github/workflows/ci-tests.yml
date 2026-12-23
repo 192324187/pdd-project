@@ -36,7 +36,7 @@ jobs:
           pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
           pip install -r requirements.txt
 
-      - name: Run backend pytest suite (38 tests)
+      - name: Run backend pytest suite (42 tests)
         run: python -m pytest -q
 
   full-qa-automation-suite:
@@ -46,10 +46,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 24
         uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: ai-smart-vision-frontend/package-lock.json
 

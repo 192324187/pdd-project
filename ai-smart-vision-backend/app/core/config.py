@@ -15,6 +15,7 @@ class Settings(BaseSettings):
 
     firebase_project_id: str = ""
     firebase_api_key: str = ""
+    firebase_auth_domain: str = ""
     firebase_credentials_path: str = ""
     google_gemini_api_key: str = ""
 

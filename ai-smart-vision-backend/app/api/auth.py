@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.core.config import get_settings
 from app.core.firebase import get_firebase_auth, get_firestore
 from app.core.security import get_current_user
-from app.models.schemas import LoginRequest, PreferencesRequest, ProfileUpdateRequest, RegisterRequest
+from app.models.schemas import GoogleAuthRequest, LoginRequest, PreferencesRequest, ProfileUpdateRequest, RegisterRequest
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 logger = logging.getLogger(__name__)
@@ -21,6 +21,8 @@ FIREBASE_ERROR_MESSAGES = {
     "WEAK_PASSWORD": "Password must be at least 6 characters.",
     "TOO_MANY_ATTEMPTS_TRY_LATER": "Too many attempts. Please try again later.",
     "INVALID_EMAIL": "Please enter a valid email address.",
+    "INVALID_IDP_RESPONSE": "Google sign-in token could not be verified.",
+    "OPERATION_NOT_ALLOWED": "Google sign-in is not enabled in Firebase Authentication.",
 }
 
 
@@ -65,6 +67,71 @@ async def register(payload: RegisterRequest):
         "display_name": result.get("displayName", payload.display_name or ""),
         "id_token": result["idToken"],
         "refresh_token": result["refreshToken"],
+    }
+
+
+@router.get("/config")
+async def auth_config():
+    settings = get_settings()
+    project_id = (settings.firebase_project_id or "").strip()
+    api_key = (settings.firebase_api_key or "").strip()
+    auth_domain = (settings.firebase_auth_domain or "").strip() or (f"{project_id}.firebaseapp.com" if project_id else "")
+    return {
+        "success": True,
+        "firebase_api_key": api_key,
+        "firebase_project_id": project_id,
+        "firebase_auth_domain": auth_domain,
+        "google_enabled": bool(api_key and auth_domain),
+    }
+
+
+@router.post("/google")
+async def google_login(payload: GoogleAuthRequest):
+    if payload.google_id_token:
+        result = await firebase_identity("signInWithIdp", {
+            "postBody": f"id_token={payload.google_id_token}&providerId=google.com",
+            "requestUri": "http://localhost",
+            "returnIdpCredential": True,
+            "returnSecureToken": True,
+        })
+        uid = result["localId"]
+        email = result.get("email") or payload.email or ""
+        display_name = result.get("displayName") or payload.display_name or ""
+        id_token = result["idToken"]
+        refresh = result.get("refreshToken", "")
+    elif payload.id_token:
+        auth = get_firebase_auth()
+        if auth is None:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Firebase authentication is not configured")
+        try:
+            decoded = auth.verify_id_token(payload.id_token)
+        except Exception as exc:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired Google sign-in token") from exc
+        uid = decoded["uid"]
+        email = decoded.get("email") or payload.email or ""
+        display_name = decoded.get("name") or payload.display_name or ""
+        id_token = payload.id_token
+        refresh = payload.refresh_token or ""
+    else:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "id_token or google_id_token is required")
+
+    db = get_firestore()
+    if db is not None:
+        try:
+            profile_update = {"uid": uid, "email": email, "provider": "google"}
+            if display_name:
+                profile_update["display_name"] = display_name
+            db.collection("users").document(uid).set(profile_update, merge=True)
+        except Exception:
+            logger.warning("Firestore profile storage unavailable after Google sign-in")
+
+    return {
+        "success": True,
+        "uid": uid,
+        "email": email,
+        "display_name": display_name,
+        "id_token": id_token,
+        "refresh_token": refresh,
     }
 
 

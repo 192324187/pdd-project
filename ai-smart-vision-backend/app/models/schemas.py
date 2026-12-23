@@ -13,6 +13,14 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
 
 
+class GoogleAuthRequest(BaseModel):
+    id_token: Optional[str] = None
+    google_id_token: Optional[str] = None
+    refresh_token: Optional[str] = None
+    display_name: Optional[str] = Field(default=None, max_length=100)
+    email: Optional[EmailStr] = None
+
+
 class ProfileUpdateRequest(BaseModel):
     display_name: Optional[str] = Field(default=None, max_length=100)
 

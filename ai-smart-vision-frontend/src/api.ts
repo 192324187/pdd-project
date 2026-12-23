@@ -205,6 +205,86 @@ export async function login(email: string, password: string) {
   return result
 }
 
+type AuthConfigResponse = {
+  success: boolean
+  firebase_api_key: string
+  firebase_project_id: string
+  firebase_auth_domain: string
+  google_enabled: boolean
+}
+
+let cachedFirebaseApp: unknown = null
+
+export async function loginWithGoogle() {
+  if (isNativeAndroidApp()) {
+    throw new Error('Google Sign-In inside the Android app requires native Google Play configuration. Please sign in with email and password here, or use the web browser for Google Sign-In.')
+  }
+
+  let apiKey = (import.meta.env.VITE_FIREBASE_API_KEY || '').trim()
+  let authDomain = (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '').trim()
+  let projectId = (import.meta.env.VITE_FIREBASE_PROJECT_ID || '').trim()
+
+  if (!apiKey || !authDomain) {
+    const config = await apiRequest<AuthConfigResponse>('/api/auth/config')
+    apiKey = apiKey || config.firebase_api_key
+    authDomain = authDomain || config.firebase_auth_domain
+    projectId = projectId || config.firebase_project_id
+  }
+
+  if (!apiKey || !authDomain) {
+    throw new Error('Firebase Google Sign-In is not configured on the backend yet.')
+  }
+
+  const [{ getApps, initializeApp }, { getAuth, GoogleAuthProvider, signInWithPopup }] = await Promise.all([
+    import('firebase/app'),
+    import('firebase/auth'),
+  ])
+
+  const app = cachedFirebaseApp
+    || getApps().find(existing => existing.name === 'smart-vision-google')
+    || initializeApp({ apiKey, authDomain, projectId }, 'smart-vision-google')
+  cachedFirebaseApp = app
+
+  const auth = getAuth(app as Parameters<typeof getAuth>[0])
+  const provider = new GoogleAuthProvider()
+  provider.setCustomParameters({ prompt: 'select_account' })
+
+  let firebaseResult
+  try {
+    firebaseResult = await signInWithPopup(auth, provider)
+  } catch (err) {
+    const code = (err as { code?: string })?.code || ''
+    if (code === 'auth/popup-closed-by-user') throw new Error('Google sign-in popup was closed before completing.')
+    if (code === 'auth/popup-blocked') throw new Error('Popup was blocked by the browser. Please allow popups and try again.')
+    if (code === 'auth/operation-not-allowed') throw new Error('Enable Google under Firebase Console → Authentication → Sign-in method.')
+    if (code === 'auth/unauthorized-domain') throw new Error(`Add "${window.location.hostname}" to Firebase Console → Authentication → Settings → Authorized domains.`)
+    throw err
+  }
+
+  const idToken = await firebaseResult.user.getIdToken()
+  const refreshToken = firebaseResult.user.refreshToken || ''
+  const result = await apiRequest<{ success: boolean; uid: string; id_token: string; refresh_token?: string; email?: string; display_name?: string }>(
+    '/api/auth/google',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        id_token: idToken,
+        refresh_token: refreshToken,
+        display_name: firebaseResult.user.displayName || undefined,
+        email: firebaseResult.user.email || undefined,
+      }),
+    },
+  )
+  setToken(result.id_token)
+  if (result.refresh_token) setRefreshToken(result.refresh_token)
+  saveIdentity({
+    ...result,
+    email: result.email || firebaseResult.user.email || undefined,
+    display_name: result.display_name || firebaseResult.user.displayName || undefined,
+  })
+  return result
+}
+
 export async function register(email: string, password: string, displayName: string) {
   const result = await apiRequest<{ success: boolean; uid: string; id_token: string; refresh_token?: string; email?: string; display_name?: string }>(
     '/api/auth/register',
