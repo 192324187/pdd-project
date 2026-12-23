@@ -295,6 +295,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
           pip install -r requirements.txt
+          pip install XlsxWriter
 
       - name: Run backend pytest suite (42 tests)
         working-directory: ai-smart-vision-backend
@@ -302,20 +303,23 @@ jobs:
           mkdir -p ../reports
           python -m pytest -q --junitxml=../reports/backend-junit.xml
 
-      - name: Write backend job summary
+      - name: Generate Backend Excel report and write job summary
         if: always()
         run: |
           python .github/scripts/write_ci_summary.py \
             --mode suite \
             --suite backend \
-            --junit reports/backend-junit.xml
+            --junit reports/backend-junit.xml \
+            --xlsx-out reports/AI_Smart_Vision_Backend_Test_Cases.xlsx
 
       - name: Upload backend report artifact
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: backend-unit-report
-          path: reports/backend-junit.xml
+          path: |
+            reports/backend-junit.xml
+            reports/AI_Smart_Vision_Backend_Test_Cases.xlsx
 
   master-summary:
     name: 🏆 Master Execution Summary
@@ -352,7 +356,7 @@ jobs:
           RESULT_BACKEND: ${{ needs.backend-suite.result }}
         run: |
           mkdir -p reports
-          find artifacts -type f \( -name "*-junit.xml" -o -name "*-results.json" \) -exec cp {} reports/ \;
+          find artifacts -type f \( -name "*-junit.xml" -o -name "*-results.json" -o -name "AI_Smart_Vision_Backend_Test_Cases.xlsx" \) -exec cp {} reports/ \;
           python .github/scripts/write_ci_summary.py --mode master --reports-dir reports
 
       - name: Verify all 5 consolidated Excel test-case workbooks
@@ -369,4 +373,5 @@ jobs:
             AI_Smart_Vision_Load_Test_Cases.xlsx
             AI_Smart_Vision_Selenium_Test_Cases.xlsx
             AI_Smart_Vision_UI_UX_Test_Cases.xlsx
+            reports/AI_Smart_Vision_Backend_Test_Cases.xlsx
             tests/qa_execution_results.json

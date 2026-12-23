@@ -53,7 +53,7 @@ SUITES = [
         "key": "backend",
         "title": "⚙️ Backend API & Unit Suite Result",
         "label": "⚙️ Backend API & Unit Suite",
-        "workbook": "",
+        "workbook": "AI_Smart_Vision_Backend_Test_Cases.xlsx",
         "artifact": "backend-unit-report",
         "prefix": "",
         "job_env": "RESULT_BACKEND",
@@ -107,10 +107,67 @@ def _append_summary(text: str) -> None:
     print(text)
 
 
-def write_suite_summary(key: str, junit_path: Path, results_path: Path, extra_notes: list[str]) -> None:
+def export_junit_to_excel(junit_path: Path, out_path: Path) -> int:
+    """Export pytest JUnit XML test cases into a styled downloadable Excel workbook."""
+    if not junit_path.is_file():
+        return 0
+    import xlsxwriter
+
+    root = ET.fromstring(junit_path.read_text(encoding="utf-8"))
+    cases = root.findall(".//testcase")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    wb = xlsxwriter.Workbook(str(out_path))
+    ws = wb.add_worksheet("Backend_Unit_Tests")
+    ws.freeze_panes(1, 0)
+
+    base = {"font_name": "Calibri", "font_size": 11, "border": 1, "border_color": "#CBD5E1"}
+    fmt_hdr = wb.add_format({**base, "bold": True, "font_color": "#FFFFFF", "bg_color": "#0B1D33"})
+    fmt_body = wb.add_format({**base, "font_color": "#111827", "text_wrap": True, "valign": "top"})
+    fmt_pass = wb.add_format({**base, "bold": True, "font_color": "#166534", "bg_color": "#DCFCE7"})
+    fmt_fail = wb.add_format({**base, "bold": True, "font_color": "#991B1B", "bg_color": "#FEE2E2"})
+    fmt_skip = wb.add_format({**base, "bold": True, "font_color": "#92400E", "bg_color": "#FEF3C7"})
+
+    headers = ["Test ID", "Module", "Test Case", "Duration (s)", "Status", "Details"]
+    widths = [10, 30, 52, 14, 12, 55]
+    for col, (h, w) in enumerate(zip(headers, widths)):
+        ws.write_string(0, col, h, fmt_hdr)
+        ws.set_column(col, col, w)
+
+    for idx, tc in enumerate(cases, start=1):
+        failure = tc.find("failure")
+        error = tc.find("error")
+        skipped = tc.find("skipped")
+        if failure is not None or error is not None:
+            node = failure if failure is not None else error
+            status_text, fmt_s = "Failed", fmt_fail
+            details = (node.attrib.get("message") or node.text or "")[:500]
+        elif skipped is not None:
+            status_text, fmt_s = "Skipped", fmt_skip
+            details = (skipped.attrib.get("message") or "")[:500]
+        else:
+            status_text, fmt_s = "Passed", fmt_pass
+            details = "Assertion passed in automated CI run"
+        ws.write_string(idx, 0, f"BE-{idx:03d}", fmt_body)
+        ws.write_string(idx, 1, tc.attrib.get("classname", ""), fmt_body)
+        ws.write_string(idx, 2, tc.attrib.get("name", ""), fmt_body)
+        ws.write_string(idx, 3, tc.attrib.get("time", "0"), fmt_body)
+        ws.write_string(idx, 4, status_text, fmt_s)
+        ws.write_string(idx, 5, details, fmt_body)
+
+    if cases:
+        ws.autofilter(0, 0, len(cases), len(headers) - 1)
+    wb.close()
+    return len(cases)
+
+
+def write_suite_summary(key: str, junit_path: Path, results_path: Path, extra_notes: list[str], xlsx_out: Path | None = None) -> None:
     meta = next(s for s in SUITES if s["key"] == key)
     total, passed, failed, skipped, elapsed = _parse_junit(junit_path)
-    case_total, case_passed, case_failed, _ = _read_case_counts(results_path, meta["prefix"])
+    if key == "backend" and xlsx_out is not None:
+        case_total = export_junit_to_excel(junit_path, xlsx_out)
+        case_passed, case_failed = passed, failed
+    else:
+        case_total, case_passed, case_failed, _ = _read_case_counts(results_path, meta["prefix"])
     outcome = "success" if failed == 0 and total > 0 else "failure"
     badge = _status_badge(outcome, failed, total)
 
@@ -128,7 +185,7 @@ def write_suite_summary(key: str, junit_path: Path, results_path: Path, extra_no
         )
     for note in extra_notes:
         lines.append(f"- {note}")
-    lines.append(f"- **Artifacts Uploaded:** `{meta['artifact']}`")
+    lines.append(f"- **Download Excel:** Scroll to **Artifacts** below and click **`{meta['artifact']}`**")
     _append_summary("\n".join(lines))
 
 
@@ -157,7 +214,7 @@ def write_master_summary(reports_dir: Path) -> None:
             any_failure = True
 
         badge = _status_badge(job_result, failed, total)
-        case_col = f"{c_passed}/{c_total} cases" if meta["workbook"] else "Unit/API"
+        case_col = f"{c_passed}/{c_total} cases" if meta["prefix"] else f"{passed}/{total} tests"
         rows.append(
             f"| {meta['label']} | {badge} | {passed}/{total} (`{elapsed:.1f}s`) | {case_col} | `{meta['artifact']}` |"
         )
@@ -191,7 +248,7 @@ def write_master_summary(reports_dir: Path) -> None:
         f"| **Total** | **{overall_badge}** | **{grand_passed}/{grand_tests}** | **{grand_cases_passed}/{grand_cases}** | `ai-smart-vision-master-workbooks` |",
         "",
         f"- **Master Workbook Sync (`AI_Smart_Vision_Test_Cases.xlsx`):** Passed `{excel_counts['Passed']}` · Failed `{excel_counts['Failed']}` · Not Executed `{excel_counts['Not Executed']}`",
-        "- **Artifacts Published:** `6` (5 suite reports + 1 consolidated master workbook bundle)",
+        "- **Download All Excel Sheets:** Scroll to the **Artifacts** section at the bottom of this run and click **`ai-smart-vision-master-workbooks`** (all 6 Excel sheets + merged results in one ZIP).",
     ]
     _append_summary("\n".join(summary_lines))
 
@@ -206,13 +263,14 @@ def main() -> None:
     parser.add_argument("--junit", type=Path)
     parser.add_argument("--results", type=Path)
     parser.add_argument("--reports-dir", type=Path, default=ROOT / "reports")
+    parser.add_argument("--xlsx-out", type=Path)
     parser.add_argument("--note", action="append", default=[])
     args = parser.parse_args()
 
     if args.mode == "suite":
         if not args.suite or not args.junit:
             parser.error("--suite and --junit are required for --mode suite")
-        write_suite_summary(args.suite, args.junit, args.results or Path(), args.note)
+        write_suite_summary(args.suite, args.junit, args.results or Path(), args.note, args.xlsx_out)
     else:
         write_master_summary(args.reports_dir)
 
